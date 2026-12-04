@@ -13,7 +13,9 @@ const writeBuf = (b: any[]) => { try { localStorage.setItem(BUF_KEY, JSON.string
 // Local demo: when set, every GPS fix uses this point instead of the device.
 // Needed because the seed data lives in Bharuch while the demo machine may not,
 // and the server correctly rejects availability outside the service area.
+// Guard: a production build must NEVER use a fake location, even if the variable leaks into its env.
 const DEMO_GPS = (() => {
+  if (process.env.NODE_ENV === "production") return null;
   const raw = process.env.NEXT_PUBLIC_DEMO_GPS?.trim();
   if (!raw) return null;
   const [lat, lng] = raw.split(",").map(Number);

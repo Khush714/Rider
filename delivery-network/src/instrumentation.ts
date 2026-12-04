@@ -1,10 +1,13 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   const g = globalThis as typeof globalThis & { __savourWorker?: NodeJS.Timeout };
-  if (g.__savourWorker || process.env.DISABLE_EMBEDDED_WORKER === "true") return;
+  // Serverless: setInterval does not survive instance teardown and every warm instance would
+  // start its own timer. Always drive the worker through POST /api/internal/tick on Vercel.
+  if (process.env.VERCEL || process.env.DISABLE_EMBEDDED_WORKER === "true") return;
+  if (g.__savourWorker) return;
   const { tick } = await import("@/modules/worker");
-  // Dispatch expiry, retries, outbox, retention. Safe to run on every instance (row locks + SKIP LOCKED);
-  // set DISABLE_EMBEDDED_WORKER=true and call POST /api/internal/tick from a scheduler to run it externally.
+  // Local/long-running servers only. Dispatch expiry, retries, outbox and retention are
+  // idempotent and safe with multiple instances thanks to row locks + SKIP LOCKED.
   g.__savourWorker = setInterval(() => void tick(), 5000);
   g.__savourWorker.unref?.();
 }
