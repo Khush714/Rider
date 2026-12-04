@@ -1,0 +1,7 @@
+node_modules
+.next
+.env
+.private-storage
+*.tsbuildinfo
+
+.env*

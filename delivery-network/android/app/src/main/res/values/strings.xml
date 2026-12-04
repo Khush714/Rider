@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Savour Rider</string>
+    <string name="title_activity_main">Savour Rider</string>
+    <string name="package_name">app.savour.rider</string>
+    <string name="custom_url_scheme">app.savour.rider</string>
+</resources>

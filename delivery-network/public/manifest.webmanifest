@@ -1,0 +1,14 @@
+{
+  "name": "Savour Rider",
+  "short_name": "Savour Rider",
+  "description": "Delivery partner app for the Savour Delivery Network",
+  "start_url": "/rider",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f5f7",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

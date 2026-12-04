@@ -1,0 +1,10 @@
+.env
+.env.*
+.private-storage
+node_modules
+.next
+.vercel
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+scripts/_tmp-cdp.mjs

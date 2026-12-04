@@ -1,0 +1,10 @@
+.env
+.env.*
+dev-server
+node_modules
+.expo
+dist
+delivery-network
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*

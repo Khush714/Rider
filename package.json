@@ -1,0 +1,34 @@
+{
+  "name": "savour-rider",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "dev": "node scripts/expo-dev.mjs",
+    "dev:api": "node dev-server/index.mjs",
+    "seed:demo": "npm --prefix delivery-network run seed:expo",
+    "start": "node scripts/expo-dev.mjs",
+    "web": "node scripts/expo-dev.mjs",
+    "android": "expo run:android",
+    "build": "npx expo export -p web",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~4.0.1",
+    "@react-native-async-storage/async-storage": "1.23.1",
+    "expo": "~52.0.0",
+    "expo-asset": "~11.0.5",
+    "expo-linking": "~7.0.0",
+    "expo-location": "~18.0.0",
+    "expo-secure-store": "~14.0.0",
+    "expo-task-manager": "~12.0.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-native": "0.76.9",
+    "react-native-web": "~0.19.13"
+  },
+  "devDependencies": {
+    "typescript": "~5.3.3",
+    "@types/react": "~18.3.12"
+  }
+}

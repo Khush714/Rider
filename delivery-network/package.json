@@ -1,0 +1,48 @@
+{
+  "name": "nextjs-postgresql-template",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "db:push": "drizzle-kit push",
+    "seed:expo": "node scripts/seed-expo-demo.mjs",
+    "android:sync": "node scripts/android-sync.mjs",
+    "android:open": "npx cap open android",
+    "android:build": "node scripts/android-build.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/cli": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/push-notifications": "^9.0.2",
+    "@capgo/background-geolocation": "^9.0.1",
+    "@types/leaflet": "^1.9.23",
+    "@vercel/blob": "^2.9.0",
+    "dotenv": "17.3.1",
+    "drizzle-orm": "0.45.2",
+    "firebase-admin": "^13.8.0",
+    "leaflet": "^1.9.4",
+    "next": "16.4.6",
+    "pg": "8.20.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.1.17",
+    "@types/node": "22.19.15",
+    "@types/pg": "8.18.0",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "drizzle-kit": "0.31.10",
+    "eslint": "9.39.4",
+    "eslint-config-next": "16.4.6",
+    "postcss": "8.5.23",
+    "tailwindcss": "4.1.17",
+    "typescript": "5.9.3"
+  }
+}
