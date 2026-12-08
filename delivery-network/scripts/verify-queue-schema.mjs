@@ -37,6 +37,12 @@ if (!rawUrl || /^["']?\[SENSITIVE\]/.test(rawUrl)) {
   process.exit(0);
 }
 
+let targetHost = "unparseable";
+try {
+  targetHost = new URL(rawUrl.replace(/^postgres(ql)?:/i, "https:")).hostname;
+} catch {}
+console.log(`[queue-schema] target database host: ${targetHost}`);
+
 const needsSsl =
   /[?&]sslmode=(require|verify-ca|verify-full|no-verify)/i.test(rawUrl) ||
   rawUrl.includes("supabase.co") ||
