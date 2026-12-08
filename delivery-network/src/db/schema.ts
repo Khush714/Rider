@@ -751,6 +751,8 @@ export const notifications = pgTable(
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
     nextAttemptAt: ts("next_attempt_at").defaultNow().notNull(),
+    claimedAt: ts("claimed_at"),
+    claimToken: uuid("claim_token"),
     readAt: ts("read_at"),
     sentAt: ts("sent_at"),
     createdAt: createdAt(),
@@ -758,6 +760,9 @@ export const notifications = pgTable(
   (t) => [
     index("notifications_recipient_idx").on(t.recipientType, t.recipientId, t.id),
     index("notifications_queue_idx").on(t.status, t.channel, t.nextAttemptAt),
+    index("notifications_claim_idx")
+      .on(t.status, t.channel, t.nextAttemptAt, t.claimedAt)
+      .where(sql`${t.status} = 'PENDING' AND ${t.channel} IN ('PUSH', 'SMS')`),
   ],
 );
 
@@ -773,11 +778,19 @@ export const outboundEvents = pgTable(
     status: text("status").notNull().default("PENDING"), // PENDING | SENT | FAILED | HELD
     attempts: integer("attempts").notNull().default(0),
     nextAttemptAt: ts("next_attempt_at").defaultNow().notNull(),
+    claimedAt: ts("claimed_at"),
+    claimToken: uuid("claim_token"),
     lastError: text("last_error"),
     sentAt: ts("sent_at"),
     createdAt: createdAt(),
   },
-  (t) => [index("outbound_queue_idx").on(t.status, t.nextAttemptAt), index("outbound_order_idx").on(t.marketplaceOrderId)],
+  (t) => [
+    index("outbound_queue_idx").on(t.status, t.nextAttemptAt),
+    index("outbound_order_idx").on(t.marketplaceOrderId),
+    index("outbound_claim_idx")
+      .on(t.status, t.nextAttemptAt, t.claimedAt)
+      .where(sql`${t.status} = 'PENDING'`),
+  ],
 );
 
 export const auditLogs = pgTable(

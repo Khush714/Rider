@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveryIncidents, deliveryTasks, notifications, outboundEvents, riders } from "@/db/schema";
 import { log } from "@/lib/http";
@@ -8,80 +8,294 @@ import { ensureBaseline, getDispatchConfig } from "./config";
 import { setRiderStatusTx } from "./rider-state";
 import { sendSms, smsConfigured } from "./sms";
 import { pushConfigured, sendRiderPush } from "./push";
+import { clampQueueBatchLimit, outboundRetryDelayMs, notificationRetryDelayMs, hasReachedAttemptLimit } from "@/lib/queue-core";
 
 /** Reliable at-least-once delivery of versioned, signed events to the Marketplace. Per-order ordering is preserved. */
 export async function processOutbound(limit = 20) {
+  const batchLimit = clampQueueBatchLimit(limit, 5);
+  if (batchLimit === 0) return 0;
+
   const url = process.env.MARKETPLACE_EVENT_URL;
-  const due = await db.execute(sql`SELECT e.id FROM outbound_events e
-    WHERE e.status = 'PENDING' AND e.next_attempt_at <= now()
-      AND NOT EXISTS (SELECT 1 FROM outbound_events p WHERE p.marketplace_order_id = e.marketplace_order_id AND p.status = 'PENDING' AND p.created_at < e.created_at)
-    ORDER BY e.created_at LIMIT ${limit}`);
-  const ids = (due.rows as { id: string }[]).map((r) => r.id);
-  if (!ids.length) return 0;
+
   if (!url) {
-    // Not silent: surface in system health; events stay queued until MARKETPLACE_EVENT_URL is configured.
-    await db.update(outboundEvents).set({ lastError: "MARKETPLACE_EVENT_URL not configured" }).where(and(inArray(outboundEvents.id, ids), sql`${outboundEvents.lastError} is distinct from 'MARKETPLACE_EVENT_URL not configured'`));
+    const due = await db.execute(sql`
+      SELECT id FROM outbound_events
+      WHERE status = 'PENDING' AND next_attempt_at <= now()
+      ORDER BY created_at, id
+      LIMIT ${batchLimit}
+    `);
+    const ids = (due.rows as { id: string }[]).map((r) => r.id);
+    if (ids.length) {
+      await db.update(outboundEvents)
+        .set({ lastError: "MARKETPLACE_EVENT_URL not configured" })
+        .where(and(
+          inArray(outboundEvents.id, ids),
+          sql`${outboundEvents.lastError} is distinct from 'MARKETPLACE_EVENT_URL not configured'`,
+        ));
+    }
     return 0;
   }
-  const secret = requireSecret(process.env.MARKETPLACE_EVENT_SECRET ? "MARKETPLACE_EVENT_SECRET" : "MARKETPLACE_WEBHOOK_SECRET");
-  const rows = await db.select().from(outboundEvents).where(inArray(outboundEvents.id, ids));
-  for (const ev of rows) {
+
+  const secret = requireSecret(
+    process.env.MARKETPLACE_EVENT_SECRET
+      ? "MARKETPLACE_EVENT_SECRET"
+      : "MARKETPLACE_WEBHOOK_SECRET",
+  );
+
+  // Claim only the oldest pending event for each order.
+  // SKIP LOCKED prevents concurrent workers claiming the same event.
+  const claimed = await db.execute(sql`
+    WITH picked AS (
+      SELECT e.id
+      FROM outbound_events e
+      WHERE e.status = 'PENDING'
+        AND e.next_attempt_at <= now()
+        AND (
+          e.claim_token IS NULL
+          OR e.claimed_at IS NULL
+          OR e.claimed_at < now() - interval '2 minutes'
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM outbound_events p
+          WHERE p.marketplace_order_id = e.marketplace_order_id
+            AND p.status = 'PENDING'
+            AND (p.created_at, p.id) < (e.created_at, e.id)
+        )
+      ORDER BY e.created_at, e.id
+      LIMIT ${batchLimit}
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE outbound_events AS e
+    SET claimed_at = now(),
+        claim_token = gen_random_uuid()
+    FROM picked
+    WHERE e.id = picked.id
+    RETURNING e.id, e.claim_token
+  `);
+
+  const claimRows = claimed.rows as { id: string; claim_token: string }[];
+  if (!claimRows.length) return 0;
+
+  const claimTokens = new Map(claimRows.map((r) => [r.id, r.claim_token]));
+  const ids = claimRows.map((r) => r.id);
+  const rows = await db.select().from(outboundEvents)
+    .where(inArray(outboundEvents.id, ids));
+
+  await Promise.all(rows.map(async (ev) => {
+    const claimToken = claimTokens.get(ev.id);
+    if (!claimToken) return;
+
     const body = JSON.stringify({ eventId: ev.id, ...(ev.payload as object) });
-    const ts = String(Math.floor(Date.now() / 1000));
+    const timestamp = String(Math.floor(Date.now() / 1000));
+
     try {
       const res = await fetch(url, {
-        method: "POST", signal: AbortSignal.timeout(8000),
-        headers: { "content-type": "application/json", "x-savour-event-id": ev.id, "x-savour-event-version": String(ev.version), "x-savour-timestamp": ts, "x-savour-signature": hmacHex(secret, `${ts}.${body}`) },
+        method: "POST",
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          "content-type": "application/json",
+          "x-savour-event-id": ev.id,
+          "x-savour-event-version": String(ev.version),
+          "x-savour-timestamp": timestamp,
+          "x-savour-signature": hmacHex(secret, `${timestamp}.${body}`),
+        },
         body,
       });
+
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await db.update(outboundEvents).set({ status: "SENT", sentAt: new Date(), attempts: ev.attempts + 1, lastError: null }).where(eq(outboundEvents.id, ev.id));
+
+      await db.update(outboundEvents)
+        .set({
+          status: "SENT",
+          sentAt: new Date(),
+          attempts: ev.attempts + 1,
+          lastError: null,
+          claimedAt: null,
+          claimToken: null,
+        })
+        .where(and(
+          eq(outboundEvents.id, ev.id),
+          eq(outboundEvents.claimToken, claimToken),
+          eq(outboundEvents.status, "PENDING"),
+        ));
     } catch (e) {
       const attempts = ev.attempts + 1;
-      const failed = attempts >= 10;
-      await db.update(outboundEvents).set({ attempts, status: failed ? "FAILED" : "PENDING", lastError: (e as Error).message.slice(0, 200), nextAttemptAt: new Date(Date.now() + Math.min(3600, 15 * 2 ** attempts) * 1000) }).where(eq(outboundEvents.id, ev.id));
-      log(failed ? "error" : "warn", "outbound.delivery_failed", { eventId: ev.id, topic: ev.topic, attempts });
+      const failed = hasReachedAttemptLimit(attempts, 10);
+      const message = e instanceof Error ? e.message : String(e);
+
+      await db.update(outboundEvents)
+        .set({
+          attempts,
+          status: failed ? "FAILED" : "PENDING",
+          lastError: message.slice(0, 200),
+          nextAttemptAt: new Date(
+            Date.now() + outboundRetryDelayMs(attempts),
+          ),
+          claimedAt: null,
+          claimToken: null,
+        })
+        .where(and(
+          eq(outboundEvents.id, ev.id),
+          eq(outboundEvents.claimToken, claimToken),
+          eq(outboundEvents.status, "PENDING"),
+        ));
+
+      log(failed ? "error" : "warn", "outbound.delivery_failed", {
+        eventId: ev.id,
+        topic: ev.topic,
+        attempts,
+      });
     }
-  }
+  }));
+
   return rows.length;
 }
+/** SMS + push channels. Claims are atomic across concurrent worker instances. */
+export async function processNotifications(limit = 5) {
+  const batchLimit = clampQueueBatchLimit(limit, 5);
+  if (batchLimit === 0) return 0;
 
-/** SMS + push channels. In-app notifications are delivered via the realtime stream and need no queue. */
-export async function processNotifications(limit = 30) {
-  const due = await db.select().from(notifications).where(and(eq(notifications.status, "PENDING"), inArray(notifications.channel, ["SMS", "PUSH"]), lt(notifications.nextAttemptAt, new Date()))).limit(limit);
-  for (const n of due) {
+  // Claim due notifications atomically. Expired claims are recoverable
+  // after 10 minutes if a serverless worker disappears during delivery.
+  const claimed = await db.execute(sql`
+    WITH picked AS (
+      SELECT id
+      FROM delivery_notifications
+      WHERE status = 'PENDING'
+        AND channel IN ('PUSH', 'SMS')
+        AND next_attempt_at <= now()
+        AND (
+          claim_token IS NULL
+          OR claimed_at IS NULL
+          OR claimed_at < now() - interval '10 minutes'
+        )
+      ORDER BY next_attempt_at, id
+      LIMIT ${batchLimit}
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE delivery_notifications AS n
+    SET claimed_at = now(),
+        claim_token = gen_random_uuid()
+    FROM picked
+    WHERE n.id = picked.id
+    RETURNING n.id, n.claim_token
+  `);
+
+  const rawClaims = claimed.rows as { id: number | string; claim_token: string }[];
+  if (rawClaims.length === 0) return 0;
+
+  // node-postgres may return BIGINT values as strings in raw SQL results.
+  const claims = rawClaims.map((claim) => ({
+    id: Number(claim.id),
+    claim_token: claim.claim_token,
+  }));
+
+  if (claims.some((claim) => !Number.isSafeInteger(claim.id))) {
+    throw new Error("Notification claim returned an invalid BIGINT ID");
+  }
+
+  const claimById = new Map(claims.map((claim) => [claim.id, claim.claim_token]));
+  const ids = claims.map((claim) => claim.id);
+  const due = await db.select().from(notifications).where(inArray(notifications.id, ids));
+
+  await Promise.all(due.map(async (n) => {
+    const claimToken = claimById.get(n.id);
+    if (!claimToken) return;
+
+    // A worker may update a notification only while it owns this claim.
+    const ownership = and(
+      eq(notifications.id, n.id),
+      eq(notifications.claimToken, claimToken),
+    );
+    const releaseClaim = { claimedAt: null, claimToken: null };
+
     try {
       if (n.channel === "PUSH") {
         if (!pushConfigured()) {
-          await db.update(notifications).set({ status: "NOT_CONFIGURED", lastError: "Push provider not configured (set FCM_PROJECT_ID/FCM_CLIENT_EMAIL/FCM_PRIVATE_KEY)", attempts: n.attempts + 1 }).where(eq(notifications.id, n.id));
-          continue;
+          await db.update(notifications).set({
+            status: "NOT_CONFIGURED",
+            lastError: "Push provider not configured (set FCM_PROJECT_ID/FCM_CLIENT_EMAIL/FCM_PRIVATE_KEY)",
+            attempts: n.attempts + 1,
+            ...releaseClaim,
+          }).where(ownership);
+          return;
         }
-        const res = await sendRiderPush(n.recipientId, { title: n.title, body: n.body, kind: n.kind, data: n.data && typeof n.data === "object" ? Object.fromEntries(Object.entries(n.data as Record<string, unknown>).map(([k, v]) => [k, String(v)])) : undefined });
+
+        const res = await sendRiderPush(n.recipientId, {
+          title: n.title,
+          body: n.body,
+          kind: n.kind,
+          data: n.data && typeof n.data === "object"
+            ? Object.fromEntries(
+                Object.entries(n.data as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+              )
+            : undefined,
+        });
+
         if (res.sent > 0) {
-          await db.update(notifications).set({ status: "SENT", sentAt: new Date(), attempts: n.attempts + 1, lastError: res.error ?? null }).where(eq(notifications.id, n.id));
+          await db.update(notifications).set({
+            status: "SENT",
+            sentAt: new Date(),
+            attempts: n.attempts + 1,
+            lastError: res.error ?? null,
+            ...releaseClaim,
+          }).where(ownership);
         } else {
           const attempts = n.attempts + 1;
-          const terminal = res.error === "No active device token for rider" || res.error === "Push disabled by config";
-          await db.update(notifications).set({ attempts, status: terminal ? "NOT_CONFIGURED" : attempts >= 5 ? "FAILED" : "PENDING", lastError: (res.error ?? "Push delivery failed").slice(0, 200), ...(terminal ? {} : { nextAttemptAt: new Date(Date.now() + 60_000 * attempts) }) }).where(eq(notifications.id, n.id));
+          const terminal =
+            res.error === "No active device token for rider" ||
+            res.error === "Push disabled by config";
+
+          await db.update(notifications).set({
+            attempts,
+            status: terminal ? "NOT_CONFIGURED" : hasReachedAttemptLimit(attempts, 5) ? "FAILED" : "PENDING",
+            lastError: (res.error ?? "Push delivery failed").slice(0, 200),
+            ...(terminal ? {} : { nextAttemptAt: new Date(Date.now() + notificationRetryDelayMs(attempts)) }),
+            ...releaseClaim,
+          }).where(ownership);
         }
-        continue;
+        return;
       }
+
       if (!smsConfigured() || !process.env.MSG91_NOTIFY_TEMPLATE_ID) {
-        await db.update(notifications).set({ status: "NOT_CONFIGURED", lastError: "SMS notification template not configured", attempts: n.attempts + 1 }).where(eq(notifications.id, n.id));
-        continue;
+        await db.update(notifications).set({
+          status: "NOT_CONFIGURED",
+          lastError: "SMS notification template not configured",
+          attempts: n.attempts + 1,
+          ...releaseClaim,
+        }).where(ownership);
+        return;
       }
-      const [r] = await db.select({ phone: riders.phone }).from(riders).where(eq(riders.id, n.recipientId));
+
+      const [r] = await db.select({ phone: riders.phone })
+        .from(riders)
+        .where(eq(riders.id, n.recipientId));
+
       if (!r) throw new Error("recipient missing");
+
       await sendSms(r.phone, `${n.title}: ${n.body}`.slice(0, 140), "TEXT");
-      await db.update(notifications).set({ status: "SENT", sentAt: new Date(), attempts: n.attempts + 1 }).where(eq(notifications.id, n.id));
+
+      await db.update(notifications).set({
+        status: "SENT",
+        sentAt: new Date(),
+        attempts: n.attempts + 1,
+        ...releaseClaim,
+      }).where(ownership);
     } catch (e) {
       const attempts = n.attempts + 1;
-      await db.update(notifications).set({ attempts, status: attempts >= 5 ? "FAILED" : "PENDING", lastError: (e as Error).message.slice(0, 200), nextAttemptAt: new Date(Date.now() + 60_000 * attempts) }).where(eq(notifications.id, n.id));
+      await db.update(notifications).set({
+        attempts,
+        status: hasReachedAttemptLimit(attempts, 5) ? "FAILED" : "PENDING",
+        lastError: (e as Error).message.slice(0, 200),
+        nextAttemptAt: new Date(Date.now() + notificationRetryDelayMs(attempts)),
+        ...releaseClaim,
+      }).where(ownership);
     }
-  }
-  return due.length;
-}
+  }));
 
+  return claims.length;
+}
 export async function markStaleRiders() {
   const cfg = await getDispatchConfig();
   const stale = await db.execute(sql`SELECT rider_id FROM rider_availability WHERE status IN ('AVAILABLE','TEMPORARILY_UNAVAILABLE') AND COALESCE(last_seen_at, status_changed_at) < now() - (${cfg.staleRiderMinutes}::int * interval '1 minute') LIMIT 50`);
@@ -123,7 +337,7 @@ export async function tick() {
   running = true;
   try {
     await ensureBaseline();
-    for (const job of [expireOffers, dispatchDueTasks, markStaleRiders, detectDelays, processOutbound, processNotifications, purgeExpired]) {
+    for (const job of [dispatchDueTasks, expireOffers, markStaleRiders, detectDelays, processOutbound, processNotifications, purgeExpired]) {
       try { await job(); } catch (e) { log("error", "worker.job_failed", { job: job.name, err: (e as Error).message }); }
     }
   } finally {

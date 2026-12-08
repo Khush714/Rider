@@ -15,9 +15,21 @@ export async function loadRules(d: DbLike): Promise<CompRule[]> {
   return rows.map((r) => ({ id: r.id, name: r.name, kind: r.kind as CompRule["kind"], params: r.params, priority: r.priority, active: r.active, serviceAreaId: r.serviceAreaId, startsAt: r.startsAt, endsAt: r.endsAt }));
 }
 
-export async function estimateCompensation(d: DbLike, task: { distanceM: number; serviceAreaId: string }, pickupDistanceM: number) {
-  const rules = await loadRules(d);
-  return computeCompensation(rules, { outcome: "DELIVERED", deliveryDistanceM: task.distanceM, pickupDistanceM, at: new Date(), serviceAreaId: task.serviceAreaId }).totalPaise;
+export async function estimateCompensation(
+  d: DbLike,
+  task: { distanceM: number; serviceAreaId: string },
+  pickupDistanceM: number,
+  cachedRules?: CompRule[],
+) {
+  const rules = cachedRules ?? await loadRules(d);
+
+  return computeCompensation(rules, {
+    outcome: "DELIVERED",
+    deliveryDistanceM: task.distanceM,
+    pickupDistanceM,
+    at: new Date(),
+    serviceAreaId: task.serviceAreaId,
+  }).totalPaise;
 }
 
 const KIND_MAP: Record<string, LedgerKind> = {

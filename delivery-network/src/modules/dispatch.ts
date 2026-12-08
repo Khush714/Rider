@@ -14,7 +14,7 @@ import {
 import { audit, emitOutbound, notify, recordEvent, type DbLike, type Tx } from "./core";
 import { getDispatchConfig } from "./config";
 import { setRiderStatusTx } from "./rider-state";
-import { estimateCompensation } from "./finance";
+import { estimateCompensation, loadRules } from "./finance";
 import { estimateBatchAddedMinutes, isBatchWithinRouteLimit } from "@/lib/phase4-core";
 
 export type Task = typeof deliveryTasks.$inferSelect;
@@ -139,10 +139,11 @@ export async function dispatchTask(taskId: string, opts: { force?: boolean } = {
     const batchPartner = await findBatchPartner(tx, task, cfg, now);
     const cands = await loadCandidates(tx, task, { box: boundingBox(ctx.pickup, radius) });
     const { ranked, rejected } = rankCandidates(cands, ctx, cfg);
+    const compensationRules = ranked.length > 0 ? await loadRules(tx) : [];
 
     for (const best of ranked.slice(0, 5)) {
       const members = batchPartner ? [task, batchPartner.task] : [task];
-      const estimates = await Promise.all(members.map((member) => estimateCompensation(tx, member, best.pickupDistanceM)));
+      const estimates = await Promise.all(members.map((member) => estimateCompensation(tx, member, best.pickupDistanceM, compensationRules)));
       const est = estimates.reduce((total, amount) => total + amount, 0);
       try {
         const [assignment] = await tx.transaction(async (sp) => {
@@ -200,9 +201,27 @@ export async function dispatchDueTasks(limit = 25) {
   const due = await db.select({ id: deliveryTasks.id }).from(deliveryTasks)
     .where(and(eq(deliveryTasks.status, "SEARCHING"), sql`(${deliveryTasks.nextDispatchAt} is null or ${deliveryTasks.nextDispatchAt} <= now())`))
     .orderBy(desc(deliveryTasks.priority), deliveryTasks.createdAt).limit(limit);
-  for (const t of due) {
-    try { await dispatchTask(t.id); } catch (e) { log("error", "dispatch.failed", { taskId: t.id, err: (e as Error).message }); }
-  }
+  const workerCount = Math.min(3, due.length);
+  let nextIndex = 0;
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= due.length) return;
+
+      const task = due[index];
+      try {
+        await dispatchTask(task.id);
+      } catch (e) {
+        log("error", "dispatch.failed", {
+          taskId: task.id,
+          err: (e as Error).message,
+        });
+      }
+    }
+  });
+
+  await Promise.all(workers);
   return due.length;
 }
 
@@ -279,7 +298,15 @@ export async function expireOffers() {
   const soon = await db.select().from(deliveryAssignments).where(and(eq(deliveryAssignments.status, "OFFERED"), eq(deliveryAssignments.expiringNotified, false), sql`${deliveryAssignments.expiresAt} < now() + interval '12 seconds'`)).limit(50);
   for (const a of soon) {
     await db.transaction(async (tx) => {
-      await tx.update(deliveryAssignments).set({ expiringNotified: true }).where(eq(deliveryAssignments.id, a.id));
+      const [claimed] = await tx.update(deliveryAssignments)
+        .set({ expiringNotified: true })
+        .where(and(
+          eq(deliveryAssignments.id, a.id),
+          eq(deliveryAssignments.status, "OFFERED"),
+          eq(deliveryAssignments.expiringNotified, false),
+        ))
+        .returning({ id: deliveryAssignments.id });
+      if (!claimed) return;
       await notify(tx, { recipientType: "RIDER", recipientId: a.riderId, kind: "OFFER_EXPIRING", title: "Offer expiring", body: "Respond now or it will go to another rider", data: { assignmentId: a.id } });
     });
   }
