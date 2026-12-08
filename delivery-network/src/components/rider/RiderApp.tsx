@@ -133,18 +133,6 @@ export default function RiderApp() {
   });
 
   // Register FCM and keep the native WebView in sync with push-driven refresh events.
-  useEffect(() => {
-    if (!token || phase !== "app") return;
-    void import("@/lib/native-rider").then((m) => m.registerPush(() => riderToken.get())).catch(() => undefined);
-  }, [token, phase]);
-
-  useEffect(() => {
-    const received = () => { void refresh(); };
-    const opened = () => { setTab("home"); void refresh(); };
-    window.addEventListener("savour:push-received", received);
-    window.addEventListener("savour:push-open", opened);
-    return () => { window.removeEventListener("savour:push-received", received); window.removeEventListener("savour:push-open", opened); };
-  }, [refresh]);
 
   // Fallback polling (no aggressive intervals; pauses when tab hidden)
   useEffect(() => {
@@ -159,11 +147,6 @@ export default function RiderApp() {
   useEffect(() => { if (offer && seenOffer.current !== offer.assignmentId) { seenOffer.current = offer.assignmentId; navigator.vibrate?.([250, 120, 250]); } }, [offer]);
 
   async function logout() {
-    try {
-      const { deletePushToken, getLastPushToken } = await import("@/lib/native-rider");
-      const fcm = getLastPushToken();
-      if (fcm) await deletePushToken(fcm);
-    } catch { /* ignore */ }
     try { await riderApi("auth/logout", { method: "POST", body: {}, retries: 0 }); } catch { /* ignore */ }
     riderToken.clear(); localStorage.removeItem("savour_loc_buf"); setToken(null); setHome(null); setPhase("login");
   }

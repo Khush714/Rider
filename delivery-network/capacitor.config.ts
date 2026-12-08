@@ -12,15 +12,13 @@ const config: CapacitorConfig = {
   webDir: "public/rider-app",
   ...(serverUrl ? { server: { url: serverUrl, cleartext: true } } : {}),
   plugins: {
-    PushNotifications: {
-      presentationOptions: ["badge", "sound", "alert"],
-    },
     BackgroundGeolocation: {
       locationLogSqlite: false,
     },
   },
   android: {
     allowMixedContent: true,
+    useLegacyBridge: true,
   },
 };
 

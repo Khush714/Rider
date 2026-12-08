@@ -19,61 +19,6 @@ export async function isNative(): Promise<boolean> {
   return nativePromise;
 }
 
-let pushHandle: any = null;
-let lastToken: string | null = null;
-
-export async function savePushToken(token: string): Promise<void> {
-  if (!(await isNative())) return;
-  try {
-    const { riderApi } = await import("@/lib/client-api");
-    await riderApi("push/token", { method: "POST", body: { token, platform: "ANDROID", deviceLabel: "Savour Rider Android" }, retries: 0 });
-  } catch { /* retry on next registration */ }
-}
-
-export function getLastPushToken(): string | null {
-  return lastToken;
-}
-
-export async function deletePushToken(token: string): Promise<void> {
-  if (!(await isNative())) return;
-  try {
-    const { riderApi } = await import("@/lib/client-api");
-    await riderApi("push/token", { method: "DELETE", body: { token }, retries: 0 });
-  } catch { /* ignore */ }
-}
-
-export async function registerPush(tokenGetter: () => string | null): Promise<void> {
-  if (!(await isNative())) return;
-  try {
-    const { PushNotifications } = await import("@capacitor/push-notifications");
-    const save = async (value: string) => {
-      lastToken = value;
-      if (tokenGetter()) await savePushToken(value);
-    };
-    if (lastToken) void save(lastToken);
-    if (!pushHandle) {
-      await PushNotifications.addListener("registration", ({ value }) => void save(value));
-      await PushNotifications.addListener("pushNotificationReceived", () => window.dispatchEvent(new Event("savour:push-received")));
-      await PushNotifications.addListener("pushNotificationActionPerformed", () => window.dispatchEvent(new Event("savour:push-open")));
-      pushHandle = true;
-      await PushNotifications.createChannel({
-        id: "savour_orders",
-        name: "Savour orders",
-        description: "New delivery offers and updates",
-        importance: 4,
-        vibration: true,
-      }).catch(() => undefined);
-    }
-    const perm = await PushNotifications.checkPermissions();
-    if (perm.receive === "denied") return;
-    if (perm.receive !== "granted") {
-      const asked = await PushNotifications.requestPermissions();
-      if (asked.receive !== "granted") return;
-    }
-    await PushNotifications.register();
-  } catch { /* push unavailable on this device: PWA/SSE still works */ }
-}
-
 let bgStart: Promise<any> | null = null;
 async function background() {
   if (!bgStart) bgStart = import("@capgo/background-geolocation").then((m) => m.BackgroundGeolocation);
