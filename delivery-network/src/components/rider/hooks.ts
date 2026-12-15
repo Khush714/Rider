@@ -2,8 +2,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiFail, riderApi, riderToken } from "@/lib/client-api";
+import { haversineM } from "@/lib/geo";
 
-export type Fix = { lat: number; lng: number; accuracy: number; recordedAt: string };
+export type Fix = { lat: number; lng: number; accuracy: number; speedMps?: number; heading?: number; battery?: number; recordedAt: string };
 export type GpsState = "off" | "acquiring" | "ok" | "denied" | "unavailable";
 
 const BUF_KEY = "savour_loc_buf";
@@ -23,7 +24,7 @@ const DEMO_GPS = (() => {
 })();
 
 function demoFix(): Fix | null {
-  return DEMO_GPS ? { lat: DEMO_GPS.lat, lng: DEMO_GPS.lng, accuracy: 15, recordedAt: new Date().toISOString() } : null;
+  return DEMO_GPS ? { lat: DEMO_GPS.lat, lng: DEMO_GPS.lng, accuracy: 15, speedMps: 0, heading: 0, recordedAt: new Date().toISOString() } : null;
 }
 
 export function hasDemoGps(): boolean {
@@ -76,7 +77,7 @@ export function useNativeRider(o: { enabled: boolean; active: boolean; activeSec
     void import("@/lib/native-rider").then((m) => m.updateNativeTrackingHeaders(o.token)).catch(() => undefined);
   }, [native, o.token]);
 
-  return { native, fix, gps, pending: 0, getFix: () => currentFix(20000, fix) };
+  return { native, fix, gps, pending: 0, drift: null, getFix: () => currentFix(20000, fix) };
 }
 
 export function useNetwork() {
@@ -116,9 +117,16 @@ export function useTracking(o: { enabled: boolean; active: boolean; activeSec: n
   const [pending, setPending] = useState(0);
   const fixRef = useRef<Fix | null>(null);
   const lastPush = useRef(0);
+  const prevFix = useRef<Fix | null>(null);
   const battery = useRef<number | null>(null);
   const failures = useRef(0);
   const flushing = useRef(false);
+  const [drift, setDrift] = useState<null | { reason: string; at: string }>(null);
+
+  // Max plausible speed for a 2-wheeler delivery rider (30 m/s ≈ 108 kmph).
+  const MAX_SPEED_MPS = 30;
+  // Max plausible distance between consecutive fixes at the active interval (500 m).
+  const MAX_JUMP_M = 500;
 
   useEffect(() => {
     (navigator as any).getBattery?.().then((b: any) => { battery.current = Math.round(b.level * 100); b.addEventListener("levelchange", () => { battery.current = Math.round(b.level * 100); }); }).catch(() => undefined);
@@ -166,7 +174,27 @@ export function useTracking(o: { enabled: boolean; active: boolean; activeSec: n
     const minGap = (o.active ? o.activeSec : o.idleSec) * 1000 * 0.8;
     const id = navigator.geolocation.watchPosition(
       (p) => {
-        const f: Fix = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy, recordedAt: new Date(p.timestamp).toISOString() };
+        const f: Fix = {
+          lat: p.coords.latitude,
+          lng: p.coords.longitude,
+          accuracy: p.coords.accuracy,
+          speedMps: p.coords.speed ?? undefined,
+          heading: p.coords.heading ?? undefined,
+          battery: battery.current ?? undefined,
+          recordedAt: new Date(p.timestamp).toISOString(),
+        };
+        // GPS drift detection: flag implausible speed or position jumps.
+        const prev = prevFix.current;
+        if (prev) {
+          const distM = haversineM(prev, f);
+          const dtSec = Math.max(1, (new Date(f.recordedAt).getTime() - new Date(prev.recordedAt).getTime()) / 1000);
+          const impliedSpeedMps = distM / dtSec;
+          const gpsSpeedMps = f.speedMps ?? 0;
+          if (impliedSpeedMps > MAX_SPEED_MPS || gpsSpeedMps > MAX_SPEED_MPS || distM > MAX_JUMP_M) {
+            setDrift({ reason: `GPS drift detected (${Math.round(impliedSpeedMps * 3.6)} km/h implied, ${Math.round(distM)} m jump)`, at: f.recordedAt });
+          }
+        }
+        prevFix.current = f;
         fixRef.current = f; setFix(f); setGps("ok");
         if (Date.now() - lastPush.current >= minGap) {
           lastPush.current = Date.now();
@@ -191,7 +219,7 @@ export function useTracking(o: { enabled: boolean; active: boolean; activeSec: n
   useEffect(() => { if (!o.enabled) { writeBuf([]); setPending(0); } }, [o.enabled]);
 
   const getFix = useCallback(() => currentFix(20000, fixRef.current), []);
-  return { fix, gps, pending, getFix };
+  return { fix, gps, pending, drift, getFix };
 }
 
 /** Authenticated realtime channel with reconnect, dedupe (monotonic ids) and resume. Falls back to polling in the caller. */

@@ -91,6 +91,9 @@ export default function RiderApp() {
   const [disclosure, setDisclosure] = useState(false);
   const [offlineBanner, setOfflineBanner] = useState(false);
   const [token, setToken] = useState<string | null>(null);
+  const [mapTheme, setMapTheme] = useState<"light" | "dark">(() => {
+    try { return (localStorage.getItem("savour_map_theme") as "light" | "dark") ?? "light"; } catch { return "light"; }
+  });
   const { toast, node } = useToast();
   const online = useNetwork();
   const seenOffer = useRef<string | null>(null);
@@ -187,7 +190,7 @@ export default function RiderApp() {
 
       <main className="scroll-y flex-1 px-5 pb-28">
         {tab === "home" && (active ? (
-          <ActiveDelivery key={active.id} task={active} fix={tracking.fix} getFix={tracking.getFix} tileUrl={cfg?.tileUrl} refresh={refresh} toast={toast} gps={tracking.gps} />
+          <ActiveDelivery key={active.id} task={active} fix={tracking.fix} getFix={tracking.getFix} tileUrl={cfg?.tileUrl} refresh={refresh} toast={toast} gps={tracking.gps} drift={tracking.drift} />
         ) : (
           <div className="space-y-4">
             <div className={`rounded-3xl p-5 text-white ${status === "AVAILABLE" ? "bg-go" : status === "TEMPORARILY_UNAVAILABLE" ? "bg-warn" : "bg-ink"}`}>
@@ -219,7 +222,25 @@ export default function RiderApp() {
               <div className="card p-4"><div className="text-[13px] font-semibold text-ink-3">This week</div><div className="num mt-1 text-[28px] font-extrabold tracking-tight">{inr(home.stats.week.totalPaise)}</div><div className="text-sm text-ink-3">{home.stats.week.deliveries} deliveries</div></div>
             </div>
 
-            {tracking.fix && status !== "OFFLINE" && <MapView markers={[{ id: "me", lat: tracking.fix.lat, lng: tracking.fix.lng, kind: "rider" }]} height={170} tileUrl={cfg?.tileUrl} />}
+            {tracking.fix && status !== "OFFLINE" && (
+              <div className="flex items-center justify-between mb-3">
+                <MapView
+                  markers={[{ id: "me", lat: tracking.fix.lat, lng: tracking.fix.lng, kind: "rider", heading: tracking.fix.heading, speedMps: tracking.fix.speedMps, accuracyM: tracking.fix.accuracy, staleSeconds: tracking.fix.recordedAt ? Math.max(0, Math.round((Date.now() - new Date(tracking.fix.recordedAt).getTime()) / 1000)) : undefined }]}
+                  geofences={rider.serviceArea ? [{ kind: "circle", lat: rider.serviceArea.centerLat, lng: rider.serviceArea.centerLng, radiusM: rider.serviceArea.radiusM, color: "#0f9d63", label: rider.serviceArea.name }] : []}
+                  height={170}
+                  tileUrl={cfg?.tileUrl}
+                  theme={mapTheme}
+                  offline={!online}
+                />
+                <button
+                  className="rounded-lg bg-white p-2 shadow-sm border border-line"
+                  onClick={() => { const next = mapTheme === "light" ? "dark" : "light"; setMapTheme(next); try { localStorage.setItem("savour_map_theme", next); } catch { /* noop */ } }}
+                  aria-label="Toggle map theme"
+                >
+                  {mapTheme === "light" ? <Icon name="moon" size={16} /> : <Icon name="sun" size={16} />}
+                </button>
+              </div>
+            )}
 
             <div>
               <div className="mb-2 flex items-center justify-between"><h3 className="text-lg font-extrabold">Recent activity</h3></div>

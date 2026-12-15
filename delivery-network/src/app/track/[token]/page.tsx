@@ -33,7 +33,15 @@ export default function Track({ params }: { params: Promise<{ token: string }> }
   const markers: any[] = [
     ...(d.restaurant ? [{ id: "r", lat: d.restaurant.lat, lng: d.restaurant.lng, kind: "restaurant", label: d.restaurant.name }] : []),
     ...(d.drop ? [{ id: "d", lat: d.drop.lat, lng: d.drop.lng, kind: "customer", label: "Your location" }] : []),
-    ...(d.riderLocation ? [{ id: "me", lat: d.riderLocation.lat, lng: d.riderLocation.lng, kind: "rider", label: d.rider?.firstName }] : []),
+    ...(d.riderLocation ? [{
+      id: "me",
+      lat: d.riderLocation.lat,
+      lng: d.riderLocation.lng,
+      kind: "rider",
+      label: d.rider?.firstName,
+      heading: d.riderLocation.heading,
+      accuracyM: d.riderLocation.accuracyM,
+    }] : []),
   ];
   return (
     <div className="mx-auto min-h-dvh max-w-md px-5 pb-10 pt-6">
@@ -41,7 +49,16 @@ export default function Track({ params }: { params: Promise<{ token: string }> }
       <div className="mt-6 rounded-3xl bg-ink p-6 text-white">
         <div className="text-sm text-white/60">{d.restaurantName} · {d.orderRef}</div>
         <div className="mt-1 text-3xl font-extrabold tracking-tight">{terminal ? (d.customerStatus === "DELIVERY_CANCELLED" ? "Delivery cancelled" : "Delivery unsuccessful") : STEPS[Math.min(idx, 5)][1]}</div>
-        {d.eta && !terminal && idx < 5 && <div className="mt-3 flex items-baseline gap-2"><span className="num text-5xl font-extrabold">{d.eta.minutes}</span><span className="text-white/70">min · estimated from rider location</span></div>}
+        {d.eta && !terminal && idx < 5 && (
+          <div className="mt-3 flex items-baseline gap-2">
+            <span className="num text-5xl font-extrabold">
+              {d.eta.minutesMin != null && d.eta.minutesMax != null && d.eta.minutesMin !== d.eta.minutesMax
+                ? `${d.eta.minutesMin}–${d.eta.minutesMax}`
+                : d.eta.minutes}
+            </span>
+            <span className="text-white/70">min · {d.eta.basis === "live_route" ? "live route" : "estimated"}</span>
+          </div>
+        )}
         {idx === 5 && <div className="mt-2 text-white/70">Enjoy your meal 🎉</div>}
       </div>
       {!terminal && <div className="card mt-4 p-5">{STEPS.map(([k, l], i) => <div key={k} className="flex items-center gap-3 py-2"><div className={`grid h-6 w-6 place-items-center rounded-full text-[11px] font-bold ${i < idx ? "bg-go text-white" : i === idx ? "bg-ink text-white" : "bg-line text-ink-3"}`}>{i < idx ? <Icon name="check" size={13} stroke={3} /> : i + 1}</div><span className={i <= idx ? "font-semibold" : "text-ink-3"}>{l}</span></div>)}</div>}

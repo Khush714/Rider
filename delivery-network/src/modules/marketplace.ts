@@ -6,6 +6,7 @@ import { CUSTOMER_STATUS_MAP, TERMINAL_TASK_STATUSES, type TaskStatus } from "@/
 import { E, parse } from "@/lib/http";
 import { deliveryOtp, encrypt, normalisePhone, trackingToken } from "@/lib/crypto";
 import { etaSeconds, roadEstimateM, validCoord } from "@/lib/geo";
+import { getDirections } from "./routing";
 import { marketplaceCanCancel } from "@/lib/state-machine";
 import { audit, emitOutbound, notify, recordEvent } from "./core";
 import { getDispatchConfig } from "./config";
@@ -105,16 +106,43 @@ export async function deliveryEligibility(q: { lat: number; lng: number; dropLat
 }
 
 /* ───────────────────────── Views ───────────────────────── */
-function eta(task: Task, loc: { lat: number; lng: number } | null, cfg: Awaited<ReturnType<typeof getDispatchConfig>>) {
+/** ETA range bounds as a fraction of the base estimate. */
+const ETA_RANGE = { live: { min: 0.80, max: 1.25 }, estimate: { min: 0.75, max: 1.35 } };
+
+async function eta(task: Task, loc: { lat: number; lng: number } | null, cfg: Awaited<ReturnType<typeof getDispatchConfig>>) {
   if (!loc) return null;
   const toPickup = ["ASSIGNED", "EN_ROUTE_PICKUP", "AT_RESTAURANT"].includes(task.status);
-  let sec: number;
-  if (toPickup) {
-    const lt = etaSeconds(roadEstimateM(loc, { lat: task.pickupLat, lng: task.pickupLng }, cfg.circuityFactor), cfg.avgSpeedKmph);
-    const wait = task.readyConfirmedAt || !task.readyAt ? 0 : Math.max(0, (task.readyAt.getTime() - Date.now()) / 1000);
-    sec = Math.max(lt, wait) + etaSeconds(task.distanceM, cfg.avgSpeedKmph);
-  } else sec = etaSeconds(roadEstimateM(loc, { lat: task.dropLat, lng: task.dropLng }, cfg.circuityFactor), cfg.avgSpeedKmph);
-  return { minutes: Math.max(1, Math.round(sec / 60)), basis: "rider_location_estimate", computedAt: new Date().toISOString() };
+  const target = toPickup ? { lat: task.pickupLat, lng: task.pickupLng } : { lat: task.dropLat, lng: task.dropLng };
+  const wait = task.readyConfirmedAt || !task.readyAt ? 0 : Math.max(0, (task.readyAt.getTime() - Date.now()) / 1000);
+
+  // Prefer live routing duration (traffic-aware); fall back to haversine estimate.
+  let routeSec: number | null = null;
+  let basis: "live_route" | "rider_location_estimate" = "rider_location_estimate";
+  try {
+    const route = await getDirections(loc, target);
+    routeSec = route.durationSec;
+    basis = "live_route";
+  } catch {
+    /* fall through to haversine estimate */
+  }
+
+  let baseSec: number;
+  if (routeSec != null) {
+    baseSec = Math.max(routeSec, wait) + (toPickup ? etaSeconds(task.distanceM, cfg.avgSpeedKmph) : 0);
+  } else {
+    const lt = etaSeconds(roadEstimateM(loc, target, cfg.circuityFactor), cfg.avgSpeedKmph);
+    baseSec = Math.max(lt, wait) + (toPickup ? etaSeconds(task.distanceM, cfg.avgSpeedKmph) : 0);
+  }
+
+  const minutes = Math.max(1, Math.round(baseSec / 60));
+  const range = basis === "live_route" ? ETA_RANGE.live : ETA_RANGE.estimate;
+  return {
+    minutes,
+    minutesMin: Math.max(1, Math.round(minutes * range.min)),
+    minutesMax: Math.round(minutes * range.max),
+    basis,
+    computedAt: new Date().toISOString(),
+  };
 }
 
 export async function customerView(task: Task, opts: { includeOtp: boolean; includeCoords: boolean }) {
@@ -143,7 +171,7 @@ export async function customerView(task: Task, opts: { includeOtp: boolean; incl
     trackingAvailable: !!loc,
     trackingMessage: trackingExpected && !loc ? "Live tracking is temporarily unavailable" : null,
     riderLocation: loc ? { lat: loc.lat, lng: loc.lng, ageSec: loc.ageSec } : null, // never exposed to unauthorised parties; short-lived freshness only
-    eta: loc ? eta(task, loc, cfg) : null,
+    eta: loc ? await eta(task, loc, cfg) : null,
     milestones,
     cancelledReason: s === "CANCELLED" || s === "FAILED" ? task.terminalReason : null,
     ...(opts.includeCoords ? { restaurant: { name: task.restaurantName, lat: task.pickupLat, lng: task.pickupLng }, drop: { lat: task.dropLat, lng: task.dropLng } } : {}),

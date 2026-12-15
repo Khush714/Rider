@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { ApiFail, inr, km, riderApi } from "@/lib/client-api";
 import { Badge, Icon, Sheet, Spinner } from "@/components/ui";
+import { haversineM } from "@/lib/geo";
 import type { Fix } from "./hooks";
 
 const MapView = dynamic(() => import("@/components/MapView"), { ssr: false, loading: () => <div className="h-[220px] animate-pulse rounded-2xl bg-line" /> });
@@ -31,12 +32,21 @@ export function OfferScreen({ offer, fix, tileUrl, refresh, toast }: { offer: an
     finally { setBusy(null); await refresh(); }
   }
   const R = 34, C = 2 * Math.PI * R;
-  const markers: any[] = [{ id: "r", lat: offer.restaurant.lat, lng: offer.restaurant.lng, kind: "restaurant", label: offer.restaurant.name }, ...(fix ? [{ id: "me", lat: fix.lat, lng: fix.lng, kind: "rider" }] : [])];
+  const markers: any[] = [{ id: "r", lat: offer.restaurant.lat, lng: offer.restaurant.lng, kind: "restaurant", label: offer.restaurant.name }, ...(fix ? [{
+    id: "me",
+    lat: fix.lat,
+    lng: fix.lng,
+    kind: "rider",
+    heading: fix.heading,
+    speedMps: fix.speedMps,
+    accuracyM: fix.accuracy,
+  }] : [])];
+  const circles: any[] = offer.pickupDistanceM ? [{ lat: offer.restaurant.lat, lng: offer.restaurant.lng, radiusM: offer.pickupDistanceM, color: "#c77700" }] : [];
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-canvas">
       <div className="relative">
-        <MapView markers={markers} height="38dvh" tileUrl={tileUrl} className="!rounded-none" />
+        <MapView markers={markers} circles={circles} height="38dvh" tileUrl={tileUrl} className="!rounded-none" />
         <div className="absolute left-4 top-4 rounded-full bg-ink px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-white">
           {offer.batchSize > 1 ? `Batch offer · ${offer.batchSize} orders` : "New delivery"}
         </div>
@@ -85,7 +95,45 @@ const stageIndex = (s: string) => ({ ASSIGNED: 0, EN_ROUTE_PICKUP: 0, AT_RESTAUR
 const PRE = [["RESTAURANT_NOT_READY", "Restaurant not ready"], ["RESTAURANT_CLOSED", "Restaurant closed"], ["RESTAURANT_CANNOT_FULFIL", "Restaurant can't fulfil order"], ["RIDER_VEHICLE_ISSUE", "Vehicle problem"], ["GPS_FAILURE", "GPS / app problem"], ["EMERGENCY", "Emergency / safety"]];
 const POST = [["CUSTOMER_UNREACHABLE", "Customer unreachable"], ["ADDRESS_INCORRECT", "Address incorrect"], ["DELIVERY_OTP_UNAVAILABLE", "Customer can't give OTP"], ["RIDER_VEHICLE_ISSUE", "Vehicle problem"], ["GPS_FAILURE", "GPS / app problem"], ["EMERGENCY", "Emergency / safety"]];
 
-function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps }: { task: any; fix: Fix | null; getFix: () => Promise<Fix>; tileUrl?: string; refresh: () => Promise<void>; toast: Toast; gps: string }) {
+/** Compute an optimal multi-stop route for batch deliveries using greedy nearest-neighbor.
+ * Returns { orderedDrops, lines } where lines connect rider → restaurant → drop[0] → drop[1] → ...
+ * Falls back to straight-line segments when routing geometry isn't available per leg. */
+function computeBatchRoute(
+  rider: { lat: number; lng: number } | null,
+  restaurant: { lat: number; lng: number },
+  drops: { lat: number; lng: number; id: string; label: string }[],
+): { orderedDrops: { lat: number; lng: number; id: string; label: string; sequence: number }[]; lines: [number, number][][] } {
+  const ordered: { lat: number; lng: number; id: string; label: string; sequence: number }[] = [];
+  const remaining = [...drops];
+  let current = restaurant;
+
+  // Greedy nearest-neighbor from the restaurant through all drops.
+  let seq = 1;
+  while (remaining.length > 0) {
+    let nearestIdx = 0;
+    let nearestDist = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      const d = haversineM(current, remaining[i]);
+      if (d < nearestDist) { nearestDist = d; nearestIdx = i; }
+    }
+    const chosen = remaining.splice(nearestIdx, 1)[0];
+    ordered.push({ ...chosen, sequence: seq++ });
+    current = chosen;
+  }
+
+  // Build line segments: rider → restaurant → drop1 → drop2 → ...
+  const lines: [number, number][][] = [];
+  const waypoints: [number, number][] = [];
+  if (rider) waypoints.push([rider.lat, rider.lng]);
+  waypoints.push([restaurant.lat, restaurant.lng]);
+  for (const d of ordered) waypoints.push([d.lat, d.lng]);
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    lines.push([waypoints[i], waypoints[i + 1]]);
+  }
+  return { orderedDrops: ordered, lines };
+}
+
+function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps, batchMarkers = [], batchLines = [], drift = null }: { task: any; fix: Fix | null; getFix: () => Promise<Fix>; tileUrl?: string; refresh: () => Promise<void>; toast: Toast; gps: string; batchMarkers?: any[]; batchLines?: [number, number][][]; drift: { reason: string; at: string } | null }) {
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState("");
   const [completeOpen, setCompleteOpen] = useState(false);
@@ -174,18 +222,46 @@ function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps 
     } catch (e) { toast(e instanceof ApiFail ? e.message : "Failed", "err"); } finally { setBusy(false); }
   }
 
-  const markers: any[] = [
-    { id: "p", lat: task.restaurant.lat, lng: task.restaurant.lng, kind: "restaurant", label: task.restaurant.name },
-    ...(task.drop.revealed ? [{ id: "d", lat: task.drop.lat, lng: task.drop.lng, kind: "customer", label: "Customer" }] : []),
-    ...(fix ? [{ id: "me", lat: fix.lat, lng: fix.lng, kind: "rider" }] : []),
-  ];
-  const lines: [number, number][][] = directions?.geometry?.length ? [directions.geometry] : fix && target ? [[[fix.lat, fix.lng], [target.lat, target.lng]]] : [];
+  const riderStaleSeconds = fix ? Math.max(0, Math.round((Date.now() - new Date(fix.recordedAt).getTime()) / 1000)) : null;
+  const markers: any[] = batchMarkers.length > 0
+    ? [
+        { id: "p", lat: task.restaurant.lat, lng: task.restaurant.lng, kind: "restaurant", label: task.restaurant.name },
+        ...batchMarkers,
+        ...(fix ? [{
+          id: "me",
+          lat: fix.lat,
+          lng: fix.lng,
+          kind: "rider",
+          heading: fix.heading,
+          speedMps: fix.speedMps,
+          accuracyM: fix.accuracy,
+          staleSeconds: riderStaleSeconds,
+        }] : []),
+      ]
+    : [
+        { id: "p", lat: task.restaurant.lat, lng: task.restaurant.lng, kind: "restaurant", label: task.restaurant.name },
+        ...(task.drop.revealed ? [{ id: "d", lat: task.drop.lat, lng: task.drop.lng, kind: "customer", label: "Customer" }] : []),
+        ...(fix ? [{
+          id: "me",
+          lat: fix.lat,
+          lng: fix.lng,
+          kind: "rider",
+          heading: fix.heading,
+          speedMps: fix.speedMps,
+          accuracyM: fix.accuracy,
+          staleSeconds: riderStaleSeconds,
+        }] : []),
+      ];
+  const lines: [number, number][][] = batchLines.length > 0
+    ? batchLines
+    : directions?.geometry?.length ? [directions.geometry] : fix && target ? [[[fix.lat, fix.lng], [target.lat, target.lng]]] : [];
   const nextStep = directions?.steps.find((step) => {
     if (!fix) return true;
     const dy = (step.lat - fix.lat) * 111_000;
     const dx = (step.lng - fix.lng) * 111_000 * Math.cos((fix.lat * Math.PI) / 180);
     return Math.hypot(dx, dy) > 40;
   });
+  const highlightLines: [number, number][][] = fix && nextStep ? [[[fix.lat, fix.lng], [nextStep.lat, nextStep.lng]]] : fix && target ? [[[fix.lat, fix.lng], [target.lat, target.lng]]] : [];
 
   const cta = {
     ASSIGNED: { label: "Start navigation to restaurant", run: async () => { await act("start-pickup", {}, undefined, true); navigate(task.restaurant); } },
@@ -210,9 +286,13 @@ function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps 
         <div className="mt-2 text-[15px] font-bold">{STAGES[idx]}</div>
       </div>
 
-      <MapView markers={markers} lines={lines} height={230} tileUrl={tileUrl} />
+      <MapView markers={markers} lines={lines} highlightLines={highlightLines} height={230} tileUrl={tileUrl} />
       {directions ? <div className="card flex items-center gap-3 p-4"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600"><Icon name="nav" /></div><div className="min-w-0 flex-1"><div className="text-sm font-bold">{nextStep?.instruction ?? "You are at the destination"}</div><div className="text-xs text-ink-3">{nextStep ? `${km(nextStep.distanceM)} to next maneuver` : "Route complete"} · {km(directions.distanceM)} total · about {Math.ceil(directions.durationSec / 60)} min</div></div></div> : directionsError && <div className="rounded-2xl bg-warn-50 p-3 text-sm text-warn">{directionsError} — use the external map link below.</div>}
       {gps !== "ok" && <div className="flex items-center gap-2 rounded-2xl bg-warn-50 p-3 text-sm font-medium text-warn"><Icon name="gps" size={18} />{gps === "denied" ? "Location is blocked — enable it to navigate and confirm steps." : "Waiting for GPS signal…"}</div>}
+      {fix && fix.accuracy != null && fix.accuracy > 90 && <div className="flex items-center gap-2 rounded-2xl bg-warn-50 p-3 text-sm font-medium text-warn"><Icon name="alert" size={18} />GPS accuracy low (±{Math.round(fix.accuracy)} m) — position may be imprecise</div>}
+      {fix && fix.heading == null && <div className="flex items-center gap-2 rounded-2xl bg-warn-50 p-3 text-sm font-medium text-warn"><Icon name="alert" size={18} />Compass unavailable — heading direction not shown</div>}
+      {drift && <div className="flex items-center gap-2 rounded-2xl bg-bad-50 p-3 text-sm font-medium text-bad"><Icon name="alert" size={18} />{drift.reason}</div>}
+      {fix && riderStaleSeconds != null && riderStaleSeconds > 90 && <div className="flex items-center gap-2 rounded-2xl bg-warn-50 p-3 text-sm font-medium text-warn"><Icon name="clock" size={18} />Location fix is {riderStaleSeconds}s old — may not reflect current position</div>}
 
       <div className="card divide-y divide-line">
         {toRestaurant ? (
@@ -282,10 +362,38 @@ function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps 
   );
 }
 
-export function ActiveDelivery(props: { task: any; fix: Fix | null; getFix: () => Promise<Fix>; tileUrl?: string; refresh: () => Promise<void>; toast: Toast; gps: string }) {
+export function ActiveDelivery(props: { task: any; fix: Fix | null; getFix: () => Promise<Fix>; tileUrl?: string; refresh: () => Promise<void>; toast: Toast; gps: string; drift: { reason: string; at: string } | null }) {
   const tasks: any[] = props.task.batchTasks?.length ? props.task.batchTasks : [props.task];
   const [selectedId, setSelectedId] = useState(props.task.id);
   const selected = tasks.find((item) => item.id === selectedId) ?? tasks[0];
+
+  // Batch route visualization: rider → restaurant → drop1 → drop2 → ...
+  let batchMarkers: any[] = [];
+  let batchLines: [number, number][][] = [];
+  if (tasks.length > 1 && props.fix && tasks[0].restaurant) {
+    const restaurant = tasks[0];
+    const drops = tasks.map((t, i) => ({
+      lat: t.drop.lat,
+      lng: t.drop.lng,
+      id: `drop-${i}`,
+      label: t.drop.customerName || `Drop ${i + 1}`,
+    }));
+    const { orderedDrops, lines } = computeBatchRoute(
+      { lat: props.fix.lat, lng: props.fix.lng },
+      { lat: restaurant.restaurant.lat, lng: restaurant.restaurant.lng },
+      drops,
+    );
+    batchMarkers = orderedDrops.map((d) => ({
+      id: d.id,
+      lat: d.lat,
+      lng: d.lng,
+      kind: "customer" as const,
+      label: d.label,
+      sequence: d.sequence,
+    }));
+    batchLines = lines;
+  }
+
   return <div className="space-y-3">
     {tasks.length > 1 && <div className="card space-y-2 p-3">
       <div className="text-sm font-bold">Batch · {tasks.length} orders · complete each separately</div>
@@ -294,6 +402,6 @@ export function ActiveDelivery(props: { task: any; fix: Fix | null; getFix: () =
         <Badge>{item.status.replace(/_/g, " ")}</Badge>
       </button>)}
     </div>}
-    <SingleActiveDelivery key={selected.id} {...props} task={selected} />
+    <SingleActiveDelivery key={selected.id} {...props} task={selected} batchMarkers={batchMarkers} batchLines={batchLines} drift={props.drift} />
   </div>;
 }

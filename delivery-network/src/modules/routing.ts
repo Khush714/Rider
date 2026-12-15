@@ -23,6 +23,26 @@ const routeResponseSchema = z.object({
   })),
 });
 
+export type RouteResult = {
+  distanceM: number;
+  durationSec: number;
+  geometry: [number, number][];
+  steps: { instruction: string; distanceM: number; durationSec: number; lat: number; lng: number }[];
+};
+
+/** TTL cache for routing results so repeated ETA/navigation calls (e.g. customer tracking polls) don't hammer OSRM. */
+const routeCache = new Map<string, { value: RouteResult; expiry: number }>();
+const ROUTE_CACHE_TTL_MS = 60_000;
+
+function routeCacheKey(from: LatLng, to: LatLng): string {
+  // ~111 m precision — nearby riders share cache entries.
+  const rf = Math.round(from.lat * 1000) / 1000;
+  const rl = Math.round(from.lng * 1000) / 1000;
+  const rt = Math.round(to.lat * 1000) / 1000;
+  const rtl = Math.round(to.lng * 1000) / 1000;
+  return `${rf},${rl}|${rt},${rtl}`;
+}
+
 const maneuverText = (type: string, modifier?: string) => {
   const action: Record<string, string> = {
     depart: "Start", turn: "Turn", "new name": "Continue", merge: "Merge", "on ramp": "Take the ramp",
@@ -47,7 +67,7 @@ function directionsBaseUrl() {
   throw E.unavailable("ROUTING_NOT_CONFIGURED", "Configure an OSRM-compatible ROUTING_API_URL to enable in-app directions");
 }
 
-export async function getDirections(from: LatLng, to: LatLng) {
+async function fetchDirections(from: LatLng, to: LatLng): Promise<RouteResult> {
   const coordinates = `${from.lng},${from.lat};${to.lng},${to.lat}`;
   const url = new URL(`${directionsBaseUrl()}/${coordinates}`);
   url.searchParams.set("overview", "full");
@@ -82,4 +102,15 @@ export async function getDirections(from: LatLng, to: LatLng) {
     geometry: route.geometry.coordinates.map(([lng, lat]) => [lat, lng] as [number, number]),
     steps,
   };
+}
+
+/** OSRM-backed directions with a short TTL cache. Repeated calls for the same (from, to) within the TTL return the cached route. */
+export async function getDirections(from: LatLng, to: LatLng): Promise<RouteResult> {
+  const key = routeCacheKey(from, to);
+  const now = Date.now();
+  const cached = routeCache.get(key);
+  if (cached && cached.expiry > now) return cached.value;
+  const value = await fetchDirections(from, to);
+  routeCache.set(key, { value, expiry: now + ROUTE_CACHE_TTL_MS });
+  return value;
 }

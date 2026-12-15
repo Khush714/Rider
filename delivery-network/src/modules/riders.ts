@@ -52,7 +52,7 @@ export async function riderSelfView(r: Rider) {
     termsVersion: TERMS_VERSION,
     training: { completed: r.trainingVersion === RIDER_TRAINING_VERSION, version: r.trainingVersion, score: r.trainingScore },
     locationConsent: !!r.locationConsentAt,
-    serviceArea: area ? { id: area.id, name: area.name, city: area.city, status: area.status } : null,
+    serviceArea: area ? { id: area.id, name: area.name, city: area.city, status: area.status, centerLat: area.centerLat, centerLng: area.centerLng, radiusM: area.radiusM, polygon: area.polygon } : null,
     requiredDocuments: required,
     documents: [...latest.values()].map((d) => ({ id: d.id, kind: d.kind, status: d.status, reason: d.reviewReason, uploadedAt: d.createdAt })),
   };

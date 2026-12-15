@@ -431,5 +431,5 @@ export async function currentRiderLocationFor(task: Task, maxAgeSec: number) {
   const [l] = await db.select().from(riderCurrentLocation).where(eq(riderCurrentLocation.riderId, task.riderId));
   if (!l) return null;
   const age = (Date.now() - l.recordedAt.getTime()) / 1000;
-  return age <= maxAgeSec ? { lat: l.lat, lng: l.lng, heading: l.heading, ageSec: Math.round(age), recordedAt: l.recordedAt } : null;
+  return age <= maxAgeSec ? { lat: l.lat, lng: l.lng, heading: l.heading, accuracyM: l.accuracyM, ageSec: Math.round(age), recordedAt: l.recordedAt } : null;
 }
