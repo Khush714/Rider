@@ -1,5 +1,6 @@
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
-import { db } from "@/db";
+import { db, pool } from "@/db";
+import type { PoolClient } from "pg";
 import { deliveryIncidents, deliveryTasks, notifications, outboundEvents, riders } from "@/db/schema";
 import { log } from "@/lib/http";
 import { decrypt, hmacHex, requireSecret } from "@/lib/crypto";
@@ -118,17 +119,43 @@ export async function purgeExpired() {
 }
 
 let running = false;
+const WORKER_ADVISORY_LOCK_KEY = "73190412026001";
+
+/** Serializes worker runs across serverless instances using a transaction-scoped PostgreSQL lock. */
 export async function tick() {
   if (running) return;
   running = true;
+  let client: PoolClient | undefined;
+  let transactionOpen = false;
   try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+    transactionOpen = true;
+
+    const lock = await client.query<{ locked: boolean }>(
+      "SELECT pg_try_advisory_xact_lock($1::bigint) AS locked",
+      [WORKER_ADVISORY_LOCK_KEY],
+    );
+
+    if (!lock.rows[0]?.locked) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+      return;
+    }
+
     await ensureBaseline();
     for (const job of [expireOffers, dispatchDueTasks, markStaleRiders, detectDelays, processOutbound, processNotifications, purgeExpired]) {
       try { await job(); } catch (e) { log("error", "worker.job_failed", { job: job.name, err: (e as Error).message }); }
     }
+
+    await client.query("COMMIT");
+    transactionOpen = false;
   } finally {
+    if (transactionOpen && client) {
+      await client.query("ROLLBACK").catch(() => undefined);
+    }
+    client?.release();
     running = false;
   }
 }
-
 export { decrypt };

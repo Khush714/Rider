@@ -21,7 +21,7 @@ Use three isolated environments (dev / staging / production), each with its own 
 | `STORAGE_DIR` | | Optional local-development storage directory; production uploads use a private Vercel Blob store |
 | `BLOB_READ_WRITE_TOKEN` | production uploads | Vercel adds this when the private Blob store is connected to the project; keep it secret |
 | `MAP_TILE_URL` | | Tile template for Leaflet. Default OSM is development-only (usage policy); use MapTiler/Stadia/Mapbox or Google Maps JS with a **referrer-restricted** key and billing alerts |
-| `CRON_SECRET`, `DISABLE_EMBEDDED_WORKER` | | Run the worker externally: `POST /api/internal/tick` every 5 s |
+| `CRON_SECRET`, `DISABLE_EMBEDDED_WORKER` | | Vercel: call `POST /api/internal/tick` through an external scheduler. GitHub Actions runs this workflow every five minutes; use a dedicated worker service if sub-minute scheduling is required. |
 | `TEST_DATABASE_URL` | tests | Must point at a database named `app_test` |
 | `CAPACITOR_SERVER_URL` | native dev | Full rider URL loaded by the Android shell, e.g. `http://192.168.1.10:3000/rider`. Use HTTPS/public URL outside a trusted LAN |
 

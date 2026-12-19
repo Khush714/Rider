@@ -1,0 +1,27 @@
+name: Rider background worker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: rider-background-worker
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Call rider worker
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          status="$(printf 'url = "%s"\nrequest = "POST"\nheader = "x-cron-secret: %s"\n' "https://savour-rider-app.vercel.app/api/internal/tick" "$CRON_SECRET" | curl --config - --silent --show-error --output /tmp/worker-response --write-out "%{http_code}")"
+          if [ "$status" != "200" ]; then
+            echo "Worker request failed with HTTP $status"
+            exit 1
+          fi
+          echo "Worker tick succeeded (HTTP 200)."
