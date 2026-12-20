@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveryAssignmentTasks, deliveryAssignments, deliveryIncidents, deliveryTasks, riderAvailability, riders } from "@/db/schema";
 import { E, log } from "@/lib/http";
-import { boundingBox, haversineM } from "@/lib/geo";
+import { haversineM } from "@/lib/geo";
 import {
   evaluateEligibility,
   rankCandidates,
@@ -26,10 +26,9 @@ type CandRow = {
   recorded_at: Date; active_n: number; open_offer: boolean; declined: boolean; acc_rate: number | null;
 };
 
-async function loadCandidates(d: DbLike, task: Task, f: { box?: ReturnType<typeof boundingBox>; riderId?: string }): Promise<Candidate[]> {
-  const boxSql = f.box
-    ? sql`AND l.lat BETWEEN ${f.box.minLat} AND ${f.box.maxLat} AND l.lng BETWEEN ${f.box.minLng} AND ${f.box.maxLng}`
-    : sql``;
+async function loadCandidates(d: DbLike, task: Task, f: { riderId?: string } = {}): Promise<Candidate[]> {
+  // Bounding-box prefilter removed so riders are not excluded by a coarse geo box.
+  // We still require an online (AVAILABLE) rider with a known current location.
   const riderSql = f.riderId ? sql`AND r.id = ${f.riderId}::uuid` : sql``;
   const res = await d.execute(sql`
     SELECT r.id AS rider_id, r.vehicle_type, r.service_area_id, a.status AS availability,
@@ -47,7 +46,7 @@ async function loadCandidates(d: DbLike, task: Task, f: { box?: ReturnType<typeo
     FROM delivery_riders r
     JOIN rider_availability a ON a.rider_id = r.id
     JOIN rider_current_location l ON l.rider_id = r.id
-    WHERE r.onboarding_status = 'APPROVED' AND a.status = 'AVAILABLE' ${riderSql} ${boxSql}
+    WHERE r.onboarding_status = 'APPROVED' AND a.status = 'AVAILABLE' ${riderSql}
     LIMIT 200`);
   const now = Date.now();
   return (res.rows as unknown as CandRow[]).map((r) => ({
@@ -137,7 +136,7 @@ export async function dispatchTask(taskId: string, opts: { force?: boolean } = {
     const radius = searchRadiusForRound(cfg, task.dispatchRounds);
     const ctx = taskContext(task, cfg, radius);
     const batchPartner = await findBatchPartner(tx, task, cfg, now);
-    const cands = await loadCandidates(tx, task, { box: boundingBox(ctx.pickup, radius) });
+    const cands = await loadCandidates(tx, task);
     const { ranked, rejected } = rankCandidates(cands, ctx, cfg);
 
     for (const best of ranked.slice(0, 5)) {
@@ -358,7 +357,7 @@ export async function eligibleRidersForTask(taskId: string) {
   const [task] = await db.select().from(deliveryTasks).where(eq(deliveryTasks.id, taskId)).limit(1);
   if (!task) throw E.notFound("Delivery not found");
   const ctx = taskContext(task, cfg, cfg.maxSearchRadiusM);
-  const cands = await loadCandidates(db, task, { box: boundingBox(ctx.pickup, cfg.maxSearchRadiusM) });
+  const cands = await loadCandidates(db, task);
   const { ranked, rejected } = rankCandidates(cands, ctx, cfg);
   const names = await db.select({ id: riders.id, n: riders.fullName, v: riders.vehicleType }).from(riders);
   const nm = new Map(names.map((x) => [x.id, x]));

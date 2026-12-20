@@ -45,10 +45,12 @@ function greetingForNow(): string {
 export function HomeScreen({
   onToggle,
   onOpenDelivery,
+  onOpenCash,
   onSignOut,
 }: {
   onToggle: (on: boolean) => void;
   onOpenDelivery: (id: string) => void;
+  onOpenCash: () => void;
   onSignOut: () => void;
 }) {
   const [state, setState] = useState<any>(null);
@@ -171,7 +173,7 @@ export function HomeScreen({
         <View style={styles.sectionRow}>
           <SectionHeading title="Quick actions" />
         </View>
-        <QuickActions />
+        <QuickActions onOpenCash={onOpenCash} />
 
         <View style={styles.safetyNote}>
           <Text style={styles.safetyText}>
@@ -362,9 +364,10 @@ function PerformanceCard({ stats }: { stats: any }) {
   );
 }
 
-function QuickActions() {
+function QuickActions({ onOpenCash }: { onOpenCash: () => void }) {
   const actions = [
     { label: "Earnings", icon: "💰", tone: "bg-brand-tint text-brand" },
+    { label: "Cash", icon: "💵", tone: "bg-warn-soft text-warn" },
     { label: "History", icon: "🧾", tone: "bg-warn-soft text-warn" },
     { label: "Support", icon: "🎧", tone: "bg-info-soft text-info" },
     { label: "Profile", icon: "👤", tone: "bg-canvas-deep text-ink-soft" },
@@ -375,6 +378,7 @@ function QuickActions() {
         <TouchableOpacity
           key={a.label}
           style={[styles.actionTile, { backgroundColor: a.tone.includes("brand") ? c.brandTint : a.tone.includes("warn") ? c.warnSoft : a.tone.includes("info") ? c.infoSoft : c.canvasDeep }]}
+          onPress={a.label === "Cash" ? onOpenCash : undefined}
         >
           <View style={styles.actionIcon}>{a.icon}</View>
           <Text style={styles.actionLabel}>{a.label}</Text>

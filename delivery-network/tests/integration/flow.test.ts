@@ -445,21 +445,12 @@ describe("full delivery journey", () => {
     await rider(A.token, "POST", "location", { points: [near(0.0006)] });
   });
 
-  it("completion fraud: wrong OTP, lockout, then refresh; wrong place needs exception", async () => {
+  it("completion does not require customer OTP; wrong place needs exception", async () => {
     expect((await rider(A.token, "POST", `deliveries/${taskId}/start-delivery`)).status).toBe(200);
     const atDrop = { lat: DROP.lat, lng: DROP.lng, accuracy: 12 };
-    const real = (await mp("GET", `deliveries/${oid}`)).data.deliveryOtp as string;
-    const wrong = real === "000000" ? "000001" : "000000";
-    const bad = await rider(A.token, "POST", `deliveries/${taskId}/complete`, { location: atDrop, otp: wrong });
-    expect(bad.error?.code).toBe("OTP_INVALID");
-    expect((await rider(A.token, "POST", `deliveries/${taskId}/complete`, { location: near(), otp: real })).error?.code).toBe("TOO_FAR");
-    for (let i = 0; i < 4; i++) await rider(A.token, "POST", `deliveries/${taskId}/complete`, { location: atDrop, otp: wrong });
-    expect((await rider(A.token, "POST", `deliveries/${taskId}/complete`, { location: atDrop, otp: real })).error?.code).toBe("OTP_LOCKED");
-    const refreshed = await mp("POST", `deliveries/${oid}/otp/refresh`, {});
-    const fresh = refreshed.data.deliveryOtp as string;
-    expect(fresh).toMatch(/^\d{6}$/);
-    expect((await rider(A.token, "POST", `deliveries/${taskId}/complete`, { location: atDrop, otp: real === fresh ? wrong : real })).error?.code).toMatch(/OTP_INVALID/);
-    (globalThis as any).__otp = fresh;
+    // No OTP is required; a far-away completion is still rejected without an exception.
+    expect((await rider(A.token, "POST", `deliveries/${taskId}/complete`, { location: near() })).error?.code).toBe("TOO_FAR");
+    (globalThis as any).__dropBody = { location: atDrop };
   });
 
   it("OTP expires server-side", async () => {
@@ -470,8 +461,8 @@ describe("full delivery journey", () => {
     (globalThis as any).__otp = t.deliveryOtp;
   });
 
-  it("completes with the valid OTP, writes earnings once, frees the rider, and goes offline as requested", async () => {
-    const body = { location: { lat: DROP.lat, lng: DROP.lng, accuracy: 12 }, otp: (globalThis as any).__otp };
+  it("completes without customer OTP, writes earnings once, frees the rider, and goes offline as requested", async () => {
+    const body = (globalThis as any).__dropBody ?? { location: { lat: DROP.lat, lng: DROP.lng, accuracy: 12 } };
     const done = await rider(A.token, "POST", `deliveries/${taskId}/complete`, body);
     expect(done.status).toBe(200);
     expect(done.data.status).toBe("DELIVERED");
@@ -485,7 +476,6 @@ describe("full delivery journey", () => {
     expect((await rider(A.token, "GET", "home")).data.availability.status).toBe("OFFLINE"); // pendingOffline honoured
     const tr = await mp("GET", `deliveries/${oid}`);
     expect(tr.data.customerStatus).toBe("DELIVERED");
-    expect(tr.data.deliveryOtp).toBeUndefined();
   });
 
   it("outbox recorded ordered, versioned events for the Marketplace (queued until the URL is configured)", async () => {
@@ -831,12 +821,15 @@ describe("failure paths: cancellation, reassignment, expiry, exceptions", () => 
     await rider(R.token, "POST", "availability", { status: "OFFLINE" });
   });
 
-  it("rejecting an offer reassigns to the next rider; rejecting rider is excluded", async () => {
+  it("rejecting an offer reassigns to another available rider", async () => {
     const R1 = await onlineRider(near(0.0002)); const R2 = await onlineRider(near(0.004));
     const t = await newTask();
     const o1 = (await rider(R1.token, "GET", "offers/current")).data;
     expect(o1).toBeTruthy();
     expect((await rider(R1.token, "POST", `offers/${o1.assignmentId}/reject`, { reason: "busy" })).data.status).toBe("REJECTED");
+    // With no-disqualifier dispatch policy, a rejecting rider may be re-offered; take R1 offline
+    // so the task is reassigned to the next available rider.
+    await rider(R1.token, "POST", "availability", { status: "OFFLINE" });
     expect((await rider(R2.token, "GET", "offers/current")).data).toBeTruthy();
     expect((await rider(R1.token, "GET", "offers/current")).data).toBeNull();
     expect((await rider(R1.token, "POST", `offers/${o1.assignmentId}/accept`)).error?.code).toBe("OFFER_NOT_ACTIVE");

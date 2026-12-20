@@ -29,7 +29,7 @@ export async function getRiderTraining(riderId: string) {
   if (!rider) throw E.notFound("Rider not found");
   const lessons = [
     { id: "privacy", title: "Protect customer information", body: "Customer address and contact details are private. Use them only to complete the assigned delivery." },
-    { id: "delivery", title: "Delivery confirmation", body: "Confirm the correct order at pickup and never mark a delivery complete without the customer's valid OTP." },
+    { id: "delivery", title: "Delivery confirmation", body: "Confirm the correct order at pickup and only mark a delivery complete after handing the order to the customer." },
     { id: "location-cash", title: "Location and cash", body: "Location sharing is limited to online/active delivery time. For COD, collect and record the exact amount shown." },
     { id: "safety", title: "Safety and support", body: "Stop in a safe place, use emergency services when needed, and report delivery or safety issues through Help & safety." },
   ];

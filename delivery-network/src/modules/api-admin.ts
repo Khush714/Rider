@@ -13,7 +13,7 @@ import { adminCancel, adminForceComplete } from "@/modules/lifecycle";
 import { createDelivery } from "@/modules/marketplace";
 import {
   adminCashSummary, adminListAdjustments, adminListBatches, adminListLedger, adminListPayouts, approveBatch, approvePayout, createAdjustment, createBatch, decideAdjustment,
-  financeSummary, markPayoutFailed, markPayoutPaid, processPayoutWithProvider, reconcileCashHandover, reconcilePayout, balances,
+  financeSummary, markPayoutFailed, markPayoutPaid, processPayoutWithProvider, reconcileCashHandover, reconcilePayout, balances, riderCashStatus,
 } from "@/modules/finance";
 import {
   adminReply, adminTaskDetail, adminTicketDetail, adminTickets, adminListTasks, dashboard, getConfigBundle, listAudit, listIncidents, liveMap, previewCompensation,
@@ -59,7 +59,7 @@ const routes = [
   route<A>("GET", "riders/:id", async (c) => {
     const d = await getRiderAdmin(c.params.id, can(c.auth.role, "riders.review"));
     await audit(db, { actorType: "ADMIN", actorId: c.auth.adminId, action: "rider.viewed", entityType: "rider", entityId: c.params.id, ip: c.ip });
-    return { ...d, balances: await balances(c.params.id) };
+    return { ...d, balances: await balances(c.params.id), cash: await riderCashStatus(c.params.id) };
   }, { perm: "riders.read" }),
   route<A>("POST", "riders/:id/review", async (c) => {
     const b = parse(z.object({ action: z.enum(["approve", "reject", "suspend", "reactivate", "deactivate"]), reason: z.string().max(400).optional(), serviceAreaId: z.string().uuid().optional() }), c.body);

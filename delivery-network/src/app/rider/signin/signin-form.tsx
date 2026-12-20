@@ -12,17 +12,20 @@ const DEMO_ACCOUNTS = [
   { name: "Priya Nair", phone: "9876543211", pin: "4321", zone: "Koramangala" },
 ];
 
-type SignInResponse = { rider: { fullName: string }; token?: string };
+type OtpRequestResponse = { ok: boolean; devCode?: string };
+type OtpVerifyResponse = { token?: string; rider?: { fullName?: string } };
 
 export function SignInForm() {
   const router = useRouter();
   const [phone, setPhone] = useState("");
-  const [pin, setPin] = useState("");
+  const [code, setCode] = useState("");
+  const [step, setStep] = useState<"phone" | "code">("phone");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [restoring, setRestoring] = useState(true);
+  const [resendIn, setResendIn] = useState(0);
 
-  // If a session was already stored (cookie or bearer token), skip the form.
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -48,30 +51,95 @@ export function SignInForm() {
     };
   }, [router]);
 
-  const signIn = async (nextPhone = phone, nextPin = pin) => {
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const t = window.setTimeout(() => setResendIn((s) => s - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendIn]);
+
+  const normalizedPhone = () => phone.replace(/\D/g, "").slice(0, 10);
+
+  const requestOtp = async (nextPhone = phone) => {
     if (loading) return;
     setError(null);
-    if (nextPhone.replace(/\D/g, "").length !== 10) {
+    setNotice(null);
+    const digits = nextPhone.replace(/\D/g, "").slice(0, 10);
+    if (digits.length !== 10) {
       setError("Enter your 10-digit mobile number.");
-      return;
-    }
-    if (!/^\d{4}$/.test(nextPin)) {
-      setError("Your Savour PIN is 4 digits.");
       return;
     }
     setLoading(true);
     try {
-      const result = await apiRequest<SignInResponse>("/api/rider-compat/rider/auth/signin", {
+      const result = await apiRequest<OtpRequestResponse>("/api/rider-compat/rider/auth/otp/request", {
         method: "POST",
-        body: JSON.stringify({ phone: nextPhone, pin: nextPin }),
+        body: JSON.stringify({ phone: digits }),
       });
-      // Keep a cookie-free copy of the session so sign-in survives contexts
-      // where cookies are blocked.
+      setPhone(digits);
+      setStep("code");
+      setResendIn(30);
+      if (result.devCode) {
+        setCode(result.devCode);
+        setNotice(`Dev OTP filled: ${result.devCode}`);
+      } else {
+        setNotice("OTP sent to your mobile number.");
+      }
+    } catch (requestError) {
+      const err = requestError as ApiRequestError;
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyOtp = async () => {
+    if (loading) return;
+    setError(null);
+    const digits = normalizedPhone();
+    if (digits.length !== 10) {
+      setError("Enter your 10-digit mobile number.");
+      setStep("phone");
+      return;
+    }
+    if (!/^\d{4,6}$/.test(code.trim())) {
+      setError("Enter the OTP you received.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const result = await apiRequest<OtpVerifyResponse>("/api/rider-compat/rider/auth/otp/verify", {
+        method: "POST",
+        body: JSON.stringify({ phone: digits, code: code.trim(), deviceLabel: "rider-web" }),
+      });
       if (result.token) storeSessionToken(result.token);
       router.replace("/rider/home");
     } catch (requestError) {
       const err = requestError as ApiRequestError;
       setError(err.message);
+      setLoading(false);
+    }
+  };
+
+  const quickDemo = async (account: (typeof DEMO_ACCOUNTS)[number]) => {
+    if (loading) return;
+    setError(null);
+    setNotice(null);
+    setPhone(account.phone);
+    setLoading(true);
+    try {
+      const req = await apiRequest<OtpRequestResponse>("/api/rider-compat/rider/auth/otp/request", {
+        method: "POST",
+        body: JSON.stringify({ phone: account.phone }),
+      });
+      const otp = req.devCode || account.pin;
+      const result = await apiRequest<OtpVerifyResponse>("/api/rider-compat/rider/auth/otp/verify", {
+        method: "POST",
+        body: JSON.stringify({ phone: account.phone, code: otp, deviceLabel: "rider-web" }),
+      });
+      if (result.token) storeSessionToken(result.token);
+      router.replace("/rider/home");
+    } catch (requestError) {
+      const err = requestError as ApiRequestError;
+      setError(err.message || "Could not sign in demo account.");
       setLoading(false);
     }
   };
@@ -98,7 +166,7 @@ export function SignInForm() {
       {restoring ? (
         <p className="mt-6 flex items-center gap-2 rounded-2xl bg-canvas-deep px-4 py-3 text-[0.82rem] font-medium text-ink-soft">
           <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-          Checking for an existing session…
+          Checking for an existing session...
         </p>
       ) : null}
 
@@ -106,7 +174,8 @@ export function SignInForm() {
         className="sv-card mt-8 animate-fade-up space-y-4 p-5"
         onSubmit={(event) => {
           event.preventDefault();
-          void signIn();
+          if (step === "phone") void requestOtp();
+          else void verifyOtp();
         }}
       >
         <Field
@@ -118,25 +187,47 @@ export function SignInForm() {
           maxLength={10}
           placeholder="98765 43210"
           value={phone}
-          onChange={(event) => setPhone(event.target.value.replace(/\D/g, "").slice(0, 10))}
+          onChange={(event) => {
+            setPhone(event.target.value.replace(/\D/g, "").slice(0, 10));
+            if (step === "code") { setStep("phone"); setCode(""); setNotice(null); }
+          }}
           error={error && error.toLowerCase().includes("mobile") ? error : null}
         />
-        <Field
-          label="Savour PIN"
-          type="password"
-          inputMode="numeric"
-          autoComplete="current-password"
-          maxLength={4}
-          placeholder="4-digit PIN"
-          value={pin}
-          onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
-          hint="Your PIN is set by Savour rider onboarding."
-          error={error && !error.toLowerCase().includes("mobile") ? error : null}
-        />
+
+        {step === "code" ? (
+          <Field
+            label="OTP"
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            placeholder="Enter 6-digit OTP"
+            value={code}
+            onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+            hint="Enter the OTP sent to your registered mobile number."
+            error={error && !error.toLowerCase().includes("mobile") ? error : null}
+          />
+        ) : null}
+
+        {notice ? (
+          <p className="rounded-2xl bg-brand-tint px-4 py-3 text-[0.8rem] font-medium text-brand">{notice}</p>
+        ) : null}
+
         <Button type="submit" size="lg" fullWidth loading={loading}>
-          {loading ? "Signing in…" : "Sign in"}
+          {loading ? (step === "phone" ? "Sending OTP..." : "Verifying...") : step === "phone" ? "Send OTP" : "Sign in"}
           {!loading ? <Icon name="arrowRight" className="h-4 w-4" /> : null}
         </Button>
+
+        {step === "code" ? (
+          <button
+            type="button"
+            disabled={loading || resendIn > 0}
+            onClick={() => void requestOtp()}
+            className="w-full text-center text-[0.8rem] font-semibold text-ink-soft underline-offset-2 hover:underline disabled:opacity-60"
+          >
+            {resendIn > 0 ? `Resend OTP in ${resendIn}s` : "Resend OTP"}
+          </button>
+        ) : null}
       </form>
 
       {error && !loading ? (
@@ -145,12 +236,7 @@ export function SignInForm() {
           className="mt-4 flex items-start gap-2 rounded-2xl bg-danger-soft px-4 py-3 text-[0.82rem] font-medium leading-snug text-danger"
         >
           <Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>
-            {error}
-            <span className="mt-1 block font-normal opacity-80">
-              Still stuck? Try a demo partner below — if that works, your number or PIN was mistyped.
-            </span>
-          </span>
+          <span>{error}</span>
         </p>
       ) : null}
 
@@ -165,12 +251,7 @@ export function SignInForm() {
               key={account.phone}
               type="button"
               disabled={loading}
-              onClick={() => {
-                setPhone(account.phone);
-                setPin(account.pin);
-                setError(null);
-                void signIn(account.phone, account.pin);
-              }}
+              onClick={() => void quickDemo(account)}
               className="flex w-full items-center gap-3 rounded-2xl border border-line bg-surface px-3.5 py-3 text-left transition active:scale-[0.99] disabled:opacity-60"
             >
               <span className="grid h-9 w-9 place-items-center rounded-full bg-brand-tint text-brand">
@@ -179,7 +260,7 @@ export function SignInForm() {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[0.86rem] font-bold text-ink">{account.name}</span>
                 <span className="tnum block text-[0.76rem] text-ink-soft">
-                  {account.phone} · PIN {account.pin} · {account.zone}
+                  {account.phone} · {account.zone}
                 </span>
               </span>
               <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-ink-muted" />
@@ -187,7 +268,7 @@ export function SignInForm() {
           ))}
         </div>
         <p className="mt-3 text-[0.72rem] leading-snug text-ink-muted">
-          Demo partners are seeded in this environment. Tap one to sign in instantly.
+          Demo partners sign in with a dev OTP in this environment.
         </p>
       </div>
 

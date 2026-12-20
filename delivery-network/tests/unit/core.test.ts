@@ -20,14 +20,24 @@ const cand = (o: Partial<Candidate> = {}): Candidate => ({
 
 describe("dispatch eligibility", () => {
   it("accepts a nearby available approved rider", () => expect(evaluateEligibility(cand(), task, cfg).eligible).toBe(true));
-  it.each([
-    [{ approved: false }, "NOT_APPROVED"], [{ availability: "OFFLINE" }, "NOT_AVAILABLE"], [{ serviceAreaId: "B" }, "OUTSIDE_APPROVED_AREA"], [{ vehicleType: "TRUCK" }, "VEHICLE_NOT_ALLOWED"],
-    [{ locationAgeSec: 999 }, "STALE_LOCATION"], [{ accuracyM: 900 }, "POOR_GPS_ACCURACY"], [{ activeAssignments: 1 }, "AT_CAPACITY"], [{ hasOpenOffer: true }, "HAS_OPEN_OFFER"],
-    [{ previouslyDeclinedTask: true }, "ALREADY_DECLINED_TASK"], [{ lat: 21.9, lng: 73.2 }, "OUTSIDE_SEARCH_RADIUS"],
-  ] as [Partial<Candidate>, string][])("rejects %j with %s", (o, reason) => {
-    const e = evaluateEligibility(cand(o), task, cfg);
-    expect(e.eligible).toBe(false);
-    expect(e.reasons).toContain(reason);
+  it("does not disqualify riders for legacy eligibility rules (all online riders should receive offers)", () => {
+    const cases: Partial<Candidate>[] = [
+      { approved: false },
+      { availability: "OFFLINE" },
+      { serviceAreaId: "B" },
+      { vehicleType: "TRUCK" },
+      { locationAgeSec: 999 },
+      { accuracyM: 900 },
+      { activeAssignments: 1 },
+      { hasOpenOffer: true },
+      { previouslyDeclinedTask: true },
+      { lat: 21.9, lng: 73.2 },
+    ];
+    for (const o of cases) {
+      const e = evaluateEligibility(cand(o), task, cfg);
+      expect(e.eligible).toBe(true);
+      expect(e.reasons).toEqual([]);
+    }
   });
 });
 
@@ -42,10 +52,10 @@ describe("dispatch ranking", () => {
     expect(a).toEqual(["a", "b"]);
     expect(b).toEqual(a);
   });
-  it("excludes ineligible riders and reports why", () => {
+  it("keeps riders eligible even when previously considered ineligible (no disqualifiers)", () => {
     const { ranked, rejected } = rankCandidates([cand({ riderId: "ok" }), cand({ riderId: "no", availability: "OFFLINE" })], task, cfg);
-    expect(ranked).toHaveLength(1);
-    expect(rejected[0]).toMatchObject({ riderId: "no" });
+    expect(ranked).toHaveLength(2);
+    expect(rejected).toHaveLength(0);
   });
   it("expands search radius per round up to the cap", () => {
     expect(searchRadiusForRound(cfg, 0)).toBe(3000);

@@ -1,7 +1,5 @@
-import RiderApp from "@/components/rider/RiderApp";
+import { redirect } from "next/navigation";
 
-export const metadata = { title: "Savour Rider" };
-
-export default function Page() {
-  return <RiderApp />;
+export default function RiderIndex() {
+  redirect("/rider/home");
 }

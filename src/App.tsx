@@ -8,13 +8,14 @@ import { SignInScreen } from "./screens/SignInScreen";
 import { HomeScreen } from "./screens/HomeScreen";
 import DeliveryScreen from "./screens/DeliveryScreen";
 import EarningsScreen from "./screens/EarningsScreen";
+import CashScreen from "./screens/CashScreen";
 import ProfileScreen from "./screens/ProfileScreen";
 import { ToastProvider } from "./ui-redesign";
 import { c } from "./theme-redesign";
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
-  const [screen, setScreen] = useState<"home" | "deliveries" | "earnings" | "profile" | "delivery">("home");
+  const [screen, setScreen] = useState<"home" | "deliveries" | "earnings" | "cash" | "profile" | "delivery">("home");
   const [deliveryId, setDeliveryId] = useState<string | undefined>();
   const [offer, setOffer] = useState<any>(null);
 
@@ -50,6 +51,10 @@ export default function App() {
   const openDelivery = useCallback((id: string) => {
     setScreen("delivery");
     setDeliveryId(id);
+  }, []);
+
+  const openCash = useCallback(() => {
+    setScreen("cash");
   }, []);
 
   const backToHome = useCallback(() => {
@@ -96,10 +101,12 @@ export default function App() {
           <HomeScreen
             onToggle={handleToggle}
             onOpenDelivery={openDelivery}
+            onOpenCash={openCash}
             onSignOut={onSignOut}
           />
         )}
         {screen === "earnings" && <EarningsScreen />}
+        {screen === "cash" && <CashScreen />}
         {screen === "profile" && (
           <ProfileScreen onSignOut={onSignOut} />
         )}

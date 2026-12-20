@@ -83,14 +83,13 @@ export function OfferScreen({ offer, fix, tileUrl, refresh, toast }: { offer: an
 const STAGES = ["Assigned", "At restaurant", "Picked up", "On the way", "Delivered"];
 const stageIndex = (s: string) => ({ ASSIGNED: 0, EN_ROUTE_PICKUP: 0, AT_RESTAURANT: 1, PICKED_UP: 2, DELIVERING: 3, DELIVERED: 4 } as Record<string, number>)[s] ?? 0;
 const PRE = [["RESTAURANT_NOT_READY", "Restaurant not ready"], ["RESTAURANT_CLOSED", "Restaurant closed"], ["RESTAURANT_CANNOT_FULFIL", "Restaurant can't fulfil order"], ["RIDER_VEHICLE_ISSUE", "Vehicle problem"], ["GPS_FAILURE", "GPS / app problem"], ["EMERGENCY", "Emergency / safety"]];
-const POST = [["CUSTOMER_UNREACHABLE", "Customer unreachable"], ["ADDRESS_INCORRECT", "Address incorrect"], ["DELIVERY_OTP_UNAVAILABLE", "Customer can't give OTP"], ["RIDER_VEHICLE_ISSUE", "Vehicle problem"], ["GPS_FAILURE", "GPS / app problem"], ["EMERGENCY", "Emergency / safety"]];
+const POST = [["CUSTOMER_UNREACHABLE", "Customer unreachable"], ["ADDRESS_INCORRECT", "Address incorrect"], ["RIDER_VEHICLE_ISSUE", "Vehicle problem"], ["GPS_FAILURE", "GPS / app problem"], ["EMERGENCY", "Emergency / safety"]];
 
 function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps }: { task: any; fix: Fix | null; getFix: () => Promise<Fix>; tileUrl?: string; refresh: () => Promise<void>; toast: Toast; gps: string }) {
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState("");
   const [completeOpen, setCompleteOpen] = useState(false);
   const [problemOpen, setProblemOpen] = useState(false);
-  const [otp, setOtp] = useState("");
   const [cod, setCod] = useState(false);
   const [proofKey, setProofKey] = useState<string | null>(null);
   const [formErr, setFormErr] = useState("");
@@ -158,8 +157,8 @@ function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps 
   }
   async function submitComplete() {
     setFormErr("");
-    const ok = await act("complete", { otp, ...(proofKey ? { proofKey } : {}), ...(task.paymentMode === "COD" ? { codCollectedPaise: cod ? task.codAmountPaise : 0 } : {}) });
-    if (ok) { setCompleteOpen(false); setOtp(""); toast("Delivery complete 🎉"); }
+    const ok = await act("complete", { ...(proofKey ? { proofKey } : {}), ...(task.paymentMode === "COD" ? { codCollectedPaise: cod ? task.codAmountPaise : 0 } : {}) });
+    if (ok) { setCompleteOpen(false); toast("Delivery complete ✅"); }
   }
   async function report(c: string) {
     setBusy(true);
@@ -247,13 +246,11 @@ function SingleActiveDelivery({ task, fix, getFix, tileUrl, refresh, toast, gps 
       </div>
 
       <Sheet open={completeOpen} onClose={() => setCompleteOpen(false)} title="Complete delivery" tall>
-        <p className="mb-3 text-sm text-ink-2">Ask the customer for the 6-digit delivery code shown in their Savour app.</p>
-        <input className="input num text-center text-4xl font-extrabold tracking-[0.35em]" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))} placeholder="······" style={{ minHeight: 72 }} />
+        <p className="mb-3 text-sm text-ink-2">Confirm you have handed the order to the customer, then complete the delivery.</p>
         {task.paymentMode === "COD" && <label className="mt-4 flex items-center gap-3 rounded-2xl bg-warn-50 p-4 font-semibold text-warn"><input type="checkbox" className="h-5 w-5" checked={cod} onChange={(e) => setCod(e.target.checked)} />I collected exactly {inr(task.codAmountPaise)}</label>}
         <label className="mt-3 flex cursor-pointer items-center gap-3 rounded-2xl border border-dashed border-line p-4"><Icon name="camera" /><span className="flex-1 text-sm font-medium">{proofKey ? "Proof photo attached ✓" : "Add proof photo (optional)"}</span><input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => e.target.files?.[0] && uploadProof(e.target.files[0])} /></label>
         {formErr && <div className="mt-3 rounded-2xl bg-bad-50 p-3 text-sm font-medium text-bad">{formErr}</div>}
-        <button className="btn btn-go mt-4 w-full" disabled={busy || otp.length !== 6 || (task.paymentMode === "COD" && !cod)} onClick={submitComplete}>{busy ? <Spinner /> : "Confirm delivery"}</button>
-        <button className="btn btn-ghost mt-2 w-full" onClick={() => { setCompleteOpen(false); setProblemOpen(true); }}>Customer can&apos;t give the code</button>
+        <button className="btn btn-go mt-4 w-full" disabled={busy || (task.paymentMode === "COD" && !cod)} onClick={submitComplete}>{busy ? <Spinner /> : "Confirm delivery"}</button>
       </Sheet>
 
       <Sheet open={problemOpen} onClose={() => setProblemOpen(false)} title="What's wrong?">

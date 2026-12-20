@@ -9,6 +9,7 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Field,
   ProgressBar,
   SectionHeading,
   Sheet,
@@ -153,6 +154,8 @@ export default function DeliveryScreen({
   const [issueBusy, setIssueBusy] = useState<"report" | "cancel" | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [completed, setCompleted] = useState<OrderDTO | null>(null);
+  const [codCollectionOpen, setCodCollectionOpen] = useState(false);
+  const [codAmountEntered, setCodAmountEntered] = useState("");
   const toast = useToast();
 
   const load = useCallback(async () => {
@@ -176,6 +179,12 @@ export default function DeliveryScreen({
   const submitAction = useCallback(
     async (action: OrderAction) => {
       if (!order || busyAction) return;
+      // For COD deliveries, require cash collection confirmation before completing
+      if (action === "deliver" && order.payment.method === "cod") {
+        setCodAmountEntered(String(order.payment.codPaise));
+        setCodCollectionOpen(true);
+        return;
+      }
       setBusyAction(action);
       try {
         const result = await transitionOrder(order.id, action);
@@ -191,6 +200,29 @@ export default function DeliveryScreen({
     },
     [busyAction, order, toast],
   );
+
+  const submitCodCollection = useCallback(async () => {
+    if (!order) return;
+    const amount = Number(codAmountEntered);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast({ tone: "error", title: "Invalid amount", message: "Enter a valid cash amount." });
+      return;
+    }
+    setCodCollectionOpen(false);
+    setBusyAction("deliver");
+    try {
+      const result = await transitionOrder(order.id, "deliver", { codCollectedPaise: amount });
+      setOrder(result.order ?? null);
+      if (result.order?.status === "delivered") {
+        setCompleted(result.order);
+      }
+    } catch (e: any) {
+      setCodCollectionOpen(true);
+      toast({ tone: "error", title: "Cash collection failed", message: e?.message ?? "Collect the exact order amount and try again." });
+    } finally {
+      setBusyAction(null);
+    }
+  }, [codAmountEntered, order]);
 
   const submitIssue = useCallback(
     async (cancel: boolean) => {
@@ -460,6 +492,47 @@ export default function DeliveryScreen({
         />
 
         <Sheet
+          open={codCollectionOpen}
+          onClose={() => setCodCollectionOpen(false)}
+          title="Collect cash from customer"
+          subtitle={`Order #${order?.code} · Cash on delivery`}
+        >
+          <View style={styles.codCollectionBody}>
+            <Text style={styles.codCollectionLabel}>Amount collected (₹)</Text>
+            <Field
+              label="Cash collected"
+              value={codAmountEntered}
+              onChangeText={setCodAmountEntered}
+              keyboardType="numeric"
+              placeholder={`0.00`}
+              error={codAmountEntered && !Number.isFinite(Number(codAmountEntered)) ? "Enter a valid amount" : null}
+            />
+            <Text style={styles.codCollectionHint}>
+              Expected: {formatPaise(order.payment.codPaise)} · Collect the exact order amount from the customer.
+            </Text>
+          </View>
+          <View style={styles.codCollectionFooter}>
+            <Button
+              variant="secondary"
+              fullWidth
+              onPress={() => setCodCollectionOpen(false)}
+              style={styles.codCollectionCancel}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="lg"
+              fullWidth
+              loading={busyAction === "deliver"}
+              disabled={busyAction !== null}
+              onPress={() => void submitCodCollection()}
+            >
+              Confirm collection
+            </Button>
+          </View>
+        </Sheet>
+
+        <Sheet
           open={completed !== null}
           onClose={() => {
             setCompleted(null);
@@ -673,6 +746,11 @@ const styles = {
   row: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: c.line },
   rowLabel: { fontSize: 13, color: c.inkSoft },
   rowValue: { fontSize: 13, fontWeight: "700", color: c.ink },
+  codCollectionBody: { paddingHorizontal: 16, marginBottom: 16 },
+  codCollectionLabel: { fontSize: 11, fontWeight: "700", color: c.inkSoft, textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 8 },
+  codCollectionHint: { fontSize: 12, color: c.inkMuted, marginTop: 8, lineHeight: 18 },
+  codCollectionFooter: { paddingHorizontal: 16, gap: 8, marginBottom: 16 },
+  codCollectionCancel: {},
   skeletonBlock: { backgroundColor: c.canvasDeep, borderRadius: 20, marginHorizontal: 4 },
 };
 

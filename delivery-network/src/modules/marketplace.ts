@@ -189,6 +189,7 @@ export async function refreshDeliveryOtp(orderId: string) {
 export function merchantView(t: Task, rider: { firstName: string; vehicleType: string | null } | null) {
   return {
     deliveryTaskId: t.id, orderId: t.marketplaceOrderId, orderRef: t.orderRef, status: t.status, customerStatus: CUSTOMER_STATUS_MAP[t.status as TaskStatus],
+    paymentMode: t.paymentMode, codAmountPaise: t.paymentMode === "COD" ? t.codAmountPaise : 0, codCollectedPaise: t.codCollectedPaise ?? null,
     readyConfirmedAt: t.readyConfirmedAt, handoverConfirmedAt: t.handoverConfirmedAt, rider, riderArrivedAt: t.arrivedAt, pickedUpAt: t.pickedUpAt, deliveredAt: t.deliveredAt,
     awaitingRestaurantRequest: t.status === "AWAITING_MERCHANT", createdAt: t.createdAt, terminalReason: t.terminalReason,
   };

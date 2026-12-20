@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { deliveryAssignmentTasks, deliveryAssignments, deliveryEvents, deliveryIncidents, deliveryTasks, riderCurrentLocation } from "@/db/schema";
 import { EXCEPTION_REASONS, RIDER_OWNED_TASK_STATUSES, TERMINAL_TASK_STATUSES, type ExceptionReason, type TaskStatus } from "@/lib/constants";
 import { ApiError, E, log, parse } from "@/lib/http";
-import { decrypt, verifyDeliveryOtp } from "@/lib/crypto";
+import { decrypt } from "@/lib/crypto";
 import { googleMapsNavUrl } from "@/lib/geo";
 import { evaluateProximity } from "@/lib/proximity";
 import { TASK_TRANSITIONS, canTransition, riderCanCancel, type TaskAction } from "@/lib/state-machine";
@@ -175,16 +175,9 @@ export async function riderAction(riderId: string, taskId: string, action: Exclu
       patch.pickedUpAt = now;
     }
     if (action === "complete") {
-      if (task.otpAttempts >= cfg.otpMaxAttempts) throw new ApiError(429, "OTP_LOCKED", "Too many incorrect OTP attempts. Contact support to complete this delivery.");
-      if (now.getTime() - task.otpIssuedAt.getTime() > cfg.deliveryOtpTtlMin * 60_000) throw E.gone("OTP_EXPIRED", "The delivery OTP expired. Ask the customer to refresh it in their app.");
+      // Customer OTP is intentionally not required to complete delivery.
       const p = proximityOrThrow(input, { lat: task.dropLat, lng: task.dropLng }, cfg.deliveryToleranceM, cfg);
       flagged = p.flagged; evPayload = { distanceM: p.distanceM };
-      if (!input.otp || !verifyDeliveryOtp(task.id, task.otpVersion, input.otp)) {
-        await tx.update(deliveryTasks).set({ otpAttempts: sql`${deliveryTasks.otpAttempts} + 1` }).where(eq(deliveryTasks.id, task.id));
-        await recordEvent(tx, { taskId: task.id, type: "DELIVERY_OTP_FAILED", actorType: "RIDER", actorId: riderId, lat: loc?.lat, lng: loc?.lng, payload: { attempt: task.otpAttempts + 1 } });
-        failure = E.unprocessable("OTP_INVALID", `Incorrect OTP. ${Math.max(0, cfg.otpMaxAttempts - task.otpAttempts - 1)} attempts left.`);
-        return { task, idempotent: false };
-      }
       if (cfg.requireProofPhoto) {
         if (!input.proofKey) throw E.unprocessable("PROOF_REQUIRED", "A proof-of-delivery photo is required");
       }
@@ -197,7 +190,7 @@ export async function riderAction(riderId: string, taskId: string, action: Exclu
         if (input.codCollectedPaise !== task.codAmountPaise) throw E.unprocessable("COD_AMOUNT_MISMATCH", `Collect exactly ₹${(task.codAmountPaise / 100).toFixed(2)} cash and confirm the amount`);
         patch.codCollectedPaise = input.codCollectedPaise;
       }
-      patch.deliveredAt = now; patch.terminalAt = now; patch.completionMethod = "OTP";
+      patch.deliveredAt = now; patch.terminalAt = now; patch.completionMethod = "RIDER_CONFIRMED";
     }
 
     const [updated] = await tx.update(deliveryTasks).set(patch).where(eq(deliveryTasks.id, task.id)).returning();
@@ -218,7 +211,7 @@ export async function riderAction(riderId: string, taskId: string, action: Exclu
       start_pickup_route: "delivery.rider_en_route", arrive_restaurant: "delivery.rider_arrived", confirm_pickup: "delivery.picked_up",
       start_delivery: "delivery.out_for_delivery", complete: "delivery.completed",
     };
-    await emitOutbound(tx, updated, topics[action]!, action === "complete" ? { deliveredAt: now.toISOString(), completionMethod: "OTP", codCollectedPaise: updated.codCollectedPaise } : {});
+    await emitOutbound(tx, updated, topics[action]!, action === "complete" ? { deliveredAt: now.toISOString(), completionMethod: "RIDER_CONFIRMED", codCollectedPaise: updated.codCollectedPaise } : {});
     if (action === "arrive_restaurant" || action === "confirm_pickup" || action === "complete") {
       await notify(tx, { recipientType: "MERCHANT", recipientId: task.restaurantId, kind: "MERCHANT_UPDATE", title: { arrive_restaurant: "Rider arrived", confirm_pickup: "Order picked up", complete: "Order delivered" }[action], body: `Order ${task.orderRef}`, data: { taskId: task.id, orderId: task.marketplaceOrderId } });
     }

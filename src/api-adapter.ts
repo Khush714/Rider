@@ -336,10 +336,18 @@ const ACTION_PATHS: Record<OrderAction, string> = {
   deliver: "complete",
 };
 
-export async function transitionOrder(orderId: string, action: OrderAction) {
+export type OrderActionInput = {
+  codCollectedPaise?: number;
+};
+
+export async function transitionOrder(orderId: string, action: OrderAction, input?: OrderActionInput) {
   const path = ACTION_PATHS[action];
   if (!path) throw new ApiError(400, "BAD_ACTION", "Unknown delivery action.");
-  return api(`/rider/deliveries/${orderId}/${path}`, { method: "POST", body: {} });
+  const body: Record<string, unknown> = {};
+  if (action === "deliver" && input?.codCollectedPaise != null) {
+    body.codCollectedPaise = input.codCollectedPaise;
+  }
+  return api(`/rider/deliveries/${orderId}/${path}`, { method: "POST", body });
 }
 
 export async function reportIssue(orderId: string, category: string, message: string | null, cancel: boolean) {
@@ -366,6 +374,17 @@ export async function getOrderDetail(orderId: string): Promise<OrderDTO | null> 
 
 export async function getEarnings(range: "week" | "month" = "week") {
   return api<Earnings>("/rider/earnings/summary");
+}
+
+export type CashDTO = {
+  collectedPaise: number;
+  handedOverPaise: number;
+  duePaise: number;
+  codDeliveries: number;
+};
+
+export async function getCash(): Promise<CashDTO> {
+  return api<CashDTO>("/rider/cash");
 }
 
 export async function requestPayout() {
