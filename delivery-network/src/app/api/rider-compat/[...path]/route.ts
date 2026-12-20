@@ -16,7 +16,7 @@ import { authenticateRiderToken, requestRiderOtp, verifyRiderOtp } from "@/modul
 import { setAvailability, ingestLocations } from "@/modules/availability";
 import { ensureBaseline, getDispatchConfig, setJsonConfig } from "@/modules/config";
 import { failDelivery, offerView, reportException, riderAction, riderTaskView } from "@/modules/lifecycle";
-import { earningsOverview, riderCashStatus } from "@/modules/finance";
+import { earningsOverview, listPayouts, requestPayout, riderCashStatus } from "@/modules/finance";
 import { riderSelfView, submitOnboarding, updateBank, updateProfile } from "@/modules/riders";
 import { respondToOffer } from "@/modules/dispatch";
 import { createTicket, riderReply, riderTicketDetail, riderTickets } from "@/modules/ops";
@@ -176,6 +176,49 @@ async function firstActiveAreaId(): Promise<string | null> {
     .where(eq(serviceAreas.status, "ACTIVE"))
     .limit(1);
   return area?.id ?? null;
+}
+
+
+async function earningsState(riderId: string, range: "week" | "month") {
+  const [ov, payoutRows, cfg] = await Promise.all([
+    earningsOverview(riderId), listPayouts(riderId), getDispatchConfig(),
+  ]);
+  const selected = range === "month" ? ov.month : ov.week;
+  const payouts = payoutRows.map((p) => ({
+    id: p.id,
+    amountPaise: p.amountPaise,
+    status: String(p.status).toLowerCase(),
+    reference: p.payoutRef ?? p.id.slice(0, 8).toUpperCase(),
+    method: "Bank transfer",
+    note: p.failureReason ?? null,
+    createdAt: new Date(p.createdAt).toISOString(),
+    paidAt: p.paidAt ? new Date(p.paidAt).toISOString() : null,
+    periodStart: null,
+    periodEnd: null,
+  }));
+  const pendingPayout = payouts.find((p) =>
+    ["requested", "approved", "processing"].includes(p.status)
+  ) ?? null;
+  return {
+    serverNow: new Date().toISOString(), range,
+    summary: {
+      todayPaise: ov.today?.totalPaise ?? 0,
+      weekPaise: ov.week?.totalPaise ?? 0,
+      monthPaise: ov.month?.totalPaise ?? 0,
+      availablePaise: ov.balances?.payablePaise ?? 0,
+      lifetimePaise: ov.balances?.lifetimePaise ?? 0,
+      todayDeliveries: ov.today?.deliveries ?? 0,
+      weekDeliveries: ov.week?.deliveries ?? 0,
+      monthDeliveries: ov.month?.deliveries ?? 0,
+    },
+    series: [],
+    breakdown: {
+      basePaise: selected?.totalPaise ?? 0,
+      distancePaise: 0, tipPaise: 0, incentivePaise: 0,
+      totalPaise: selected?.totalPaise ?? 0,
+    },
+    payouts, pendingPayout, minPayoutPaise: cfg.minPayoutPaise,
+  };
 }
 
 async function handler(req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) {
@@ -343,10 +386,19 @@ async function handler(req: NextRequest, ctx: { params: Promise<{ path?: string[
       return json({ items: [], unread: 0 });
     }
     if (method === "GET" && path === "/earnings") {
-      const auth = await authOf(req); const ov = await earningsOverview(auth.riderId);
-      return json({ serverNow:new Date().toISOString(), range:(new URL(req.url).searchParams.get("range")==="month"?"month":"week"), summary:{ todayPaise:ov.today?.totalPaise??0, weekPaise:ov.week?.totalPaise??0, monthPaise:ov.month?.totalPaise??0, availablePaise:ov.balances?.payablePaise??0, lifetimePaise:(ov as any).lifetime?.totalPaise??ov.month?.totalPaise??0, todayDeliveries:ov.today?.deliveries??0, weekDeliveries:ov.week?.deliveries??0, monthDeliveries:ov.month?.deliveries??0 }, series:[], breakdown:{ basePaise: ov.week?.totalPaise??0, distancePaise:0, tipPaise:0, incentivePaise:0, totalPaise: ov.week?.totalPaise??0 }, payouts:[], pendingPayout:null, minPayoutPaise:10000 });
+      const auth = await authOf(req);
+      const range = new URL(req.url).searchParams.get("range") === "month" ? "month" : "week";
+      return json(await earningsState(auth.riderId, range));
     }
-    if (method === "POST" && path === "/payouts") { return json({ ok:true }); }
+    if (method === "POST" && path === "/payouts") {
+      const auth = await authOf(req);
+      const payout = await requestPayout(auth.riderId, req.headers.get("idempotency-key") ?? undefined);
+      const state = await earningsState(auth.riderId, "week");
+      return json({
+        payout: { amountPaise: payout.amountPaise, reference: payout.id.slice(0, 8).toUpperCase() },
+        state,
+      });
+    }
     if (method === "POST" && path === "/support") { const auth=await authOf(req); const t=await createTicket(auth.riderId,{category:"DELIVERY_ISSUE",subject:String(body.category||"Support"),body:String(body.message||"No details provided")}); return json({ reference: t.id }); }
     if (method === "GET" && path === "/route") {
       const url = new URL(req.url);

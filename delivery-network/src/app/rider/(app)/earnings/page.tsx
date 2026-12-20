@@ -51,7 +51,7 @@ export default function EarningsPage() {
       toast({
         tone: "success",
         title: "Payout requested",
-        message: `${formatPaise(result.payout.amountPaise)} is on its way to your bank account. Reference ${result.payout.reference}.`,
+        message: `${formatPaise(result.payout.amountPaise)} payout request submitted for review. Reference ${result.payout.reference}.`,
       });
     } catch (requestError) {
       const err = requestError as ApiRequestError;
@@ -109,9 +109,9 @@ export default function EarningsPage() {
                 </p>
                 <p className="mt-2 max-w-[15rem] text-[0.8rem] leading-snug text-white/70">
                   {data.pendingPayout
-                    ? "Your payout is being processed. It settles within 24 hours."
+                    ? "Your payout request is awaiting review. Bank transfer follows approval."
                     : data.summary.availablePaise > 0
-                      ? "Withdraw any time above ₹100. Settles to your bank within 24 hours."
+                      ? "Request a payout once your available balance reaches the minimum."
                       : "Available balance grows with every completed delivery."}
                 </p>
               </div>
@@ -288,7 +288,7 @@ export default function EarningsPage() {
         title="Request payout?"
         description={
           data
-            ? `${formatPaise(data.summary.availablePaise)} will be transferred to your registered bank account within 24 hours. You won't be able to request another payout until this one settles.`
+            ? `${formatPaise(data.summary.availablePaise)} will be submitted for payout review. You cannot request another payout while this request is open.`
             : ""
         }
         confirmLabel={payoutBusy ? "Requesting…" : "Request payout"}

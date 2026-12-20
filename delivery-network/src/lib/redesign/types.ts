@@ -51,7 +51,7 @@ export type RiderStateDTO = {
 };
 
 export type PayoutDTO = {
-  id: number;
+  id: string;
   amountPaise: number;
   status: string;
   reference: string;
