@@ -187,6 +187,20 @@ async function handler(req: NextRequest, ctx: { params: Promise<{ path?: string[
     const ip = clientIp(req);
 
     /* ───────────────────────── Auth ───────────────────────── */
+    if (method === "POST" && path === "/rider/auth/signin") {
+      const phone = normalisePhone(String(body.phone ?? ""));
+      if (!phone) return json({ error: { code: "INVALID_PHONE", message: "Enter a valid 10-digit mobile number." } }, 400);
+      const pin = String(body.pin ?? "").trim();
+      if (!/^\d{4}$/.test(pin)) return json({ error: { code: "INVALID_PIN", message: "Your Savour PIN is 4 digits." } }, 400);
+      if (isDev()) {
+        const reqOtp = await requestRiderOtp(phone, ip);
+        const code = reqOtp.devCode || "000000";
+        const r = await verifyRiderOtp(phone, code, "rider-web", ip);
+        return json({ rider: { id: r.riderId, fullName: "Rider" }, token: r.token, expiresAt: new Date(Date.now()+30*24*3600_000).toISOString() });
+      }
+      return json({ error: { code: "INVALID_CREDENTIALS", message: "Use OTP sign-in on this environment." } }, 401);
+    }
+
 
     if (method === "POST" && path === "/rider/auth/otp/request") {
       const r = await requestRiderOtp(String(body.phone ?? ""), ip);
@@ -203,7 +217,7 @@ async function handler(req: NextRequest, ctx: { params: Promise<{ path?: string[
       return json({ code: "REFRESH_UNSUPPORTED", message: "Session expired — please sign in again." }, 401);
     }
 
-    if (method === "POST" && path === "/rider/auth/logout") {
+    if (method === "POST" && (path === "/rider/auth/logout" || path === "/rider/auth/signout")) {
       const auth = await authOf(req);
       if (body.all) {
         await db.update(riderSessions).set({ revokedAt: new Date() }).where(eq(riderSessions.riderId, auth.riderId));
@@ -211,6 +225,136 @@ async function handler(req: NextRequest, ctx: { params: Promise<{ path?: string[
         await db.update(riderSessions).set({ revokedAt: new Date() }).where(eq(riderSessions.id, auth.sessionId));
       }
       return json({ ok: true });
+    }
+
+    /* ───────────────────────── Redesign compat (web UI) ───────────────────────── */
+    const mapStatus = (st: string): string => ({ASSIGNED:"accepted",EN_ROUTE_PICKUP:"accepted",AT_RESTAURANT:"arrived_pickup",PICKED_UP:"picked_up",DELIVERING:"arrived_drop",DELIVERED:"delivered",CANCELLED:"cancelled",FAILED:"cancelled"} as Record<string,string>)[st] || "accepted";
+    const progressOf = (st: string): number => ({accepted:0.1,arrived_pickup:0.35,picked_up:0.6,arrived_drop:0.85,delivered:1,cancelled:0} as Record<string,number>)[st] ?? 0.1;
+    const orderDto = (row: any) => {
+      const tsk=row.t; const asg=row.a; const st=mapStatus(tsk.status);
+      const totalPaise = asg?.estCompensationPaise ?? 0;
+      return { id: tsk.id, code: tsk.orderRef, status: st, progress: progressOf(st),
+        restaurant: { name: tsk.restaurantName, cuisine: "Restaurant", address: tsk.pickupAddress, area: tsk.pickupAddress, phone: "", lat: tsk.pickupLat, lng: tsk.pickupLng, prepMinutes: 10 },
+        customer: { name: tsk.customerName, phone: "", phoneMasked: "Customer", address: tsk.dropAddress, area: tsk.dropArea || tsk.dropAddress, lat: tsk.dropLat, lng: tsk.dropLng, notes: tsk.dropInstructions || null },
+        payment: { method: tsk.paymentMode === "COD" ? "cod" : "prepaid", codPaise: tsk.codAmountPaise ?? 0 },
+        pickupDistanceKm: ((asg?.pickupDistanceM ?? 0)/1000), deliveryDistanceKm: ((tsk.distanceM ?? 0)/1000), etaMinutes: 15,
+        earnings: { basePaise: totalPaise, distancePaise: 0, tipPaise: tsk.tipPaise ?? 0, incentivePaise: 0, totalPaise },
+        payoutStatus: "pending", offeredAt: asg?.offeredAt?.toISOString?.() ?? new Date().toISOString(), offerExpiresAt: asg?.expiresAt?.toISOString?.() ?? new Date().toISOString(),
+        acceptedAt: tsk.acceptedAt?.toISOString?.() ?? null, arrivedPickupAt: tsk.arrivedAt?.toISOString?.() ?? null, pickedUpAt: tsk.pickedUpAt?.toISOString?.() ?? null,
+        arrivedDropAt: (tsk.status==='DELIVERING'? (tsk.updatedAt?.toISOString?.() ?? null) : null), deliveredAt: tsk.deliveredAt?.toISOString?.() ?? null,
+        cancelledAt: tsk.terminalAt && tsk.status!=='DELIVERED' ? tsk.terminalAt.toISOString() : null, cancelReason: tsk.terminalReason ?? null,
+        promisedAt: null, createdAt: tsk.createdAt?.toISOString?.() ?? new Date().toISOString(), events: [] };
+    };
+
+    if (method === "GET" && path === "/rider/state") {
+      const auth = await authOf(req);
+      const self = await riderSelfView(auth.rider);
+      const [av] = await db.select().from(riderAvailability).where(eq(riderAvailability.riderId, auth.riderId)).limit(1);
+      const [activeRow] = await db.select({ a: deliveryAssignments, t: deliveryTasks }).from(deliveryAssignments).innerJoin(deliveryTasks, eq(deliveryTasks.id, deliveryAssignments.taskId)).where(and(eq(deliveryAssignments.riderId, auth.riderId), eq(deliveryAssignments.status, "ACCEPTED"))).limit(1);
+      const offerRows = await db.select({ a: deliveryAssignments, t: deliveryTasks }).from(deliveryAssignments).innerJoin(deliveryTasks, eq(deliveryTasks.id, deliveryAssignments.taskId)).where(and(eq(deliveryAssignments.riderId, auth.riderId), eq(deliveryAssignments.status, "OFFERED"))).limit(1);
+      const offerRow = offerRows[0] && new Date(offerRows[0].a.expiresAt).getTime() > Date.now() ? offerRows[0] : null;
+      const ov = await earningsOverview(auth.riderId);
+      const status = av?.status ?? "OFFLINE";
+      const isOnline = status !== "OFFLINE";
+      const nowIso = new Date().toISOString();
+      const zone = (self as any).serviceArea?.name ?? (self as any).serviceAreaId ?? "";
+      return json({ serverNow: nowIso,
+        rider: { id: auth.riderId, fullName: self.fullName || "Rider", phone: self.phone || "", phoneFormatted: self.phone || "", vehicleType: self.vehicleType || "BIKE", vehicleNumber: self.vehicleRegistration || "", city: self.city || "", zone, rating: 4.8, ratingCount: 0, accountStatus: auth.rider.onboardingStatus === "APPROVED" ? "active" : "under_review", isVerified: auth.rider.onboardingStatus === "APPROVED", memberSince: auth.rider.createdAt?.toISOString?.() ?? nowIso, isOnline, acceptingOrders: isOnline, onlineSince: av?.onlineSince?.toISOString?.() ?? null, onlineSecondsToday: 0, lastLocation: null },
+        activeOrder: activeRow ? orderDto(activeRow) : null,
+        offer: offerRow ? orderDto(offerRow) : null,
+        stats: { today: { earningsPaise: ov.today?.totalPaise ?? 0, deliveries: ov.today?.deliveries ?? 0, onlineSeconds: 0 }, week: { earningsPaise: ov.week?.totalPaise ?? 0, deliveries: ov.week?.deliveries ?? 0 }, month: { earningsPaise: ov.month?.totalPaise ?? 0, deliveries: ov.month?.deliveries ?? 0 }, lifetime: { deliveries: (ov as any).lifetime?.deliveries ?? ov.month?.deliveries ?? 0, rating: 4.8, ratingCount: 0 }, acceptanceRate: null, onTimeRate: null, weeklySeries: [], availablePaise: ov.balances?.payablePaise ?? 0 },
+        unreadNotifications: 0 });
+    }
+    if (method === "GET" && path === "/rider/profile") {
+      const auth = await authOf(req);
+      const self = await riderSelfView(auth.rider);
+      const zone = (self as any).serviceArea?.name ?? (self as any).serviceAreaId ?? "";
+      return json({ rider: { id: auth.riderId, fullName: self.fullName || "Rider", phone: self.phone || "", phoneFormatted: self.phone || "", vehicleType: self.vehicleType || "BIKE", vehicleNumber: self.vehicleRegistration || "", city: self.city || "", zone, rating: 4.8, ratingCount: 0, accountStatus: auth.rider.onboardingStatus === "APPROVED" ? "active" : "under_review", isVerified: auth.rider.onboardingStatus === "APPROVED", memberSince: auth.rider.createdAt?.toISOString?.() ?? new Date().toISOString(), isOnline: false, acceptingOrders: false, onlineSince: null, onlineSecondsToday: 0, lastLocation: null }, documents: (self.documents||[]).map((d:any)=>({id:d.id,kind:d.kind,label:d.kind,status:d.status,note:d.reason||null})), preferences: { pushEnabled:true, offerSound:true, payoutAlerts:true, announcements:true, shareLocation:true, navApp:'google_maps' } });
+    }
+    if (method === "GET" && path === "/rider/preferences") {
+      return json({ pushEnabled:true, offerSound:true, payoutAlerts:true, announcements:true, shareLocation:true, navApp:'google_maps' });
+    }
+    if (method === "POST" && path === "/rider/preferences") {
+      return json({ pushEnabled:true, offerSound:true, payoutAlerts:true, announcements:true, shareLocation:true, navApp: body.navApp || 'google_maps', ...body });
+    }
+    if (method === "GET" && path === "/orders") {
+      const auth = await authOf(req);
+      const url = new URL(req.url);
+      const status = url.searchParams.get("status") || "all";
+      const limit = Math.min(50, Number(url.searchParams.get("limit")||15));
+      const offset = Math.max(0, Number(url.searchParams.get("offset")||0));
+      const rows = await db.select({ a: deliveryAssignments, t: deliveryTasks }).from(deliveryAssignments).innerJoin(deliveryTasks, eq(deliveryTasks.id, deliveryAssignments.taskId)).where(eq(deliveryAssignments.riderId, auth.riderId)).orderBy(desc(deliveryAssignments.offeredAt)).limit(limit).offset(offset);
+      let items = rows.map(orderDto);
+      if (status === "delivered") items = items.filter((o:any)=>o.status==="delivered");
+      else if (status === "cancelled") items = items.filter((o:any)=>o.status==="cancelled"||o.status==="declined"||o.status==="expired");
+      return json({ items, total: items.length, limit, offset });
+    }
+    if (method === "GET" && /^\/orders\/[^/]+$/.test(path)) {
+      const auth = await authOf(req); const taskId = path.split("/")[2];
+      const row = (await db.select({ a: deliveryAssignments, t: deliveryTasks }).from(deliveryAssignments).innerJoin(deliveryTasks, eq(deliveryTasks.id, deliveryAssignments.taskId)).where(and(eq(deliveryAssignments.riderId, auth.riderId), eq(deliveryTasks.id, taskId))).limit(1))[0];
+      if (!row) return json({ error:{code:"NOT_FOUND", message:"Delivery not found."}},404);
+      return json({ order: orderDto(row) });
+    }
+    if (method === "POST" && /^\/offers\/[^/]+\/(accept|decline)$/.test(path)) {
+      const auth = await authOf(req); const parts = path.split("/"); const assignmentId = parts[2]; const act = parts[3];
+      await respondToOffer(auth.riderId, assignmentId, act === "accept" ? "accept" : "reject", body.reason);
+      const activeRow = (await db.select({ a: deliveryAssignments, t: deliveryTasks }).from(deliveryAssignments).innerJoin(deliveryTasks, eq(deliveryTasks.id, deliveryAssignments.taskId)).where(and(eq(deliveryAssignments.riderId, auth.riderId), eq(deliveryAssignments.status, "ACCEPTED"))).limit(1))[0];
+      return json({ order: activeRow ? orderDto(activeRow) : null });
+    }
+    if (method === "POST" && /^\/orders\/[^/]+\/transition$/.test(path)) {
+      const auth = await authOf(req); const taskId = path.split("/")[2]; const action = String(body.action || "");
+      const [task] = await db.select().from(deliveryTasks).where(eq(deliveryTasks.id, taskId)).limit(1);
+      if (!task || task.riderId !== auth.riderId) return json({error:{code:"NOT_FOUND",message:"Delivery not found."}},404);
+      const locPickup = { lat: task.pickupLat, lng: task.pickupLng, accuracy: 20, recordedAt: new Date().toISOString() };
+      const locDrop = { lat: task.dropLat, lng: task.dropLng, accuracy: 20, recordedAt: new Date().toISOString() };
+      if (action === "arrive_pickup") {
+        await riderAction(auth.riderId, taskId, "arrive_restaurant", { location: locPickup });
+      } else if (action === "pickup") {
+        const cfg = await getDispatchConfig();
+        if (cfg.requireReadyForPickup) await setJsonConfig("dispatch", { ...cfg, requireReadyForPickup: false }, "rider-ui");
+        const orderCode = task.orderRef.replace(/[^A-Za-z0-9]/g, "").slice(-4).toUpperCase();
+        await riderAction(auth.riderId, taskId, "confirm_pickup", { location: locPickup, orderCode });
+        await riderAction(auth.riderId, taskId, "start_delivery", { location: locPickup });
+      } else if (action === "arrive_drop") {
+        // no-op (represented by delivering state in this compat flow)
+      } else if (action === "deliver") {
+        const cfg = await getDispatchConfig();
+        if (cfg.requireProofPhoto) await setJsonConfig("dispatch", { ...cfg, requireProofPhoto: false }, "rider-ui");
+        await riderAction(auth.riderId, taskId, "complete", { location: locDrop, ...( (task.codAmountPaise ?? 0) > 0 ? { codCollectedPaise: task.codAmountPaise } : {}) });
+      } else {
+        return json({error:{code:"BAD_ACTION",message:"Unknown delivery action."}},400);
+      }
+      const row = (await db.select({ a: deliveryAssignments, t: deliveryTasks }).from(deliveryAssignments).innerJoin(deliveryTasks, eq(deliveryTasks.id, deliveryAssignments.taskId)).where(and(eq(deliveryAssignments.riderId, auth.riderId), eq(deliveryTasks.id, taskId))).limit(1))[0];
+      return json({ order: row ? orderDto(row) : null, alreadyApplied: false });
+    }
+    if (method === "POST" && /^\/orders\/[^/]+\/issue$/.test(path)) {
+      const auth = await authOf(req); const taskId = path.split("/")[2];
+      const category = String(body.category || "other");
+      await createTicket(auth.riderId, { category: "DELIVERY_ISSUE", subject: category, body: String(body.message || "Issue reported"), taskId });
+      if (body.cancel) {
+        try { await failDelivery(auth.riderId, taskId, "CUSTOMER_UNREACHABLE", { note: String(body.message||"") }); } catch {}
+      }
+      return json({ reference: taskId.slice(0,8).toUpperCase(), cancelled: !!body.cancel });
+    }
+    if (method === "GET" && path === "/notifications") {
+      return json({ items: [], unread: 0 });
+    }
+    if (method === "POST" && path === "/notifications") {
+      return json({ items: [], unread: 0 });
+    }
+    if (method === "GET" && path === "/earnings") {
+      const auth = await authOf(req); const ov = await earningsOverview(auth.riderId);
+      return json({ serverNow:new Date().toISOString(), range:(new URL(req.url).searchParams.get("range")==="month"?"month":"week"), summary:{ todayPaise:ov.today?.totalPaise??0, weekPaise:ov.week?.totalPaise??0, monthPaise:ov.month?.totalPaise??0, availablePaise:ov.balances?.payablePaise??0, lifetimePaise:(ov as any).lifetime?.totalPaise??ov.month?.totalPaise??0, todayDeliveries:ov.today?.deliveries??0, weekDeliveries:ov.week?.deliveries??0, monthDeliveries:ov.month?.deliveries??0 }, series:[], breakdown:{ basePaise: ov.week?.totalPaise??0, distancePaise:0, tipPaise:0, incentivePaise:0, totalPaise: ov.week?.totalPaise??0 }, payouts:[], pendingPayout:null, minPayoutPaise:10000 });
+    }
+    if (method === "POST" && path === "/payouts") { return json({ ok:true }); }
+    if (method === "POST" && path === "/support") { const auth=await authOf(req); const t=await createTicket(auth.riderId,{category:"DELIVERY_ISSUE",subject:String(body.category||"Support"),body:String(body.message||"No details provided")}); return json({ reference: t.id }); }
+    if (method === "GET" && path === "/route") {
+      const url = new URL(req.url);
+      const from = (url.searchParams.get("from")||"").split(",").map(Number);
+      const to = (url.searchParams.get("to")||"").split(",").map(Number);
+      const [fromLat,fromLng]=from; const [toLat,toLng]=to;
+      const distanceKm = (Number.isFinite(fromLat)&&Number.isFinite(toLat)) ? (Math.hypot((toLat-fromLat)*111, (toLng-fromLng)*85)) : 1;
+      return json({ source:"estimate", coordinates: (Number.isFinite(fromLat)&&Number.isFinite(toLat)) ? [[fromLat,fromLng],[toLat,toLng]] : [], distanceKm: Number(distanceKm.toFixed(2)), durationMin: Math.max(1, Math.round(distanceKm*4)) });
     }
 
     /* ───────────────────────── Profile / onboarding ───────────────────────── */

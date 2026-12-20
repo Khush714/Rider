@@ -1,6 +1,6 @@
-import type { OrderDTO } from "@/lib/order-config";
+import type { OrderDTO } from "@/lib/redesign/order-config";
 
-export type { OrderDTO, OrderEventDTO, OrderStatus, OrderAction, StageView, StepState } from "@/lib/order-config";
+export type { OrderDTO, OrderEventDTO, OrderStatus, OrderAction, StageView, StepState } from "@/lib/redesign/order-config";
 
 export type RiderDTO = {
   id: number;

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
-import { ApiRequestError, apiRequest } from "@/components/rider-v2/rider-v2/providers";
+import { ApiRequestError, apiRequest } from "@/components/rider-v2/providers";
 import {
   Card,
   ErrorState,
@@ -12,10 +12,10 @@ import {
   StatusPill,
   buttonStyles,
   cx,
-} from "@/components/rider-v2/rider-v2/ui";
-import { Icon, type IconName } from "@/components/rider-v2/rider-v2/icons";
-import { formatDayTime, formatKm, formatMinutes, formatPaise, formatTime } from "@/lib/redesign/redesign/format";
-import { buildTimeline, statusLabel, type OrderDTO } from "@/lib/redesign/redesign/order-config";
+} from "@/components/rider-v2/ui";
+import { Icon, type IconName } from "@/components/rider-v2/icons";
+import { formatDayTime, formatKm, formatMinutes, formatPaise, formatTime } from "@/lib/redesign/format";
+import { buildTimeline, statusLabel, type OrderDTO } from "@/lib/redesign/order-config";
 
 async function fetcher(url: string): Promise<{ order: OrderDTO }> {
   return apiRequest<{ order: OrderDTO }>(url);

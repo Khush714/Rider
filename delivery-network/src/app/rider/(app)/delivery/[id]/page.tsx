@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 import useSWR from "swr";
-import { ApiRequestError, apiRequest, useRiderState } from "@/components/rider-v2/rider-v2/providers";
+import { ApiRequestError, apiRequest, useRiderState } from "@/components/rider-v2/providers";
 import {
   Button,
   ConfirmDialog,
@@ -19,8 +19,8 @@ import {
   buttonStyles,
   cx,
   useToast,
-} from "@/components/rider-v2/rider-v2/ui";
-import { Icon, type IconName } from "@/components/rider-v2/rider-v2/icons";
+} from "@/components/rider-v2/ui";
+import { Icon, type IconName } from "@/components/rider-v2/icons";
 import {
   buildTimeline,
   getStageView,
@@ -28,12 +28,12 @@ import {
   type OrderAction,
   type OrderDTO,
   type OrderStatus,
-} from "@/lib/redesign/redesign/order-config";
-import { formatDayTime, formatKm, formatMinutes, formatPaise, formatTime } from "@/lib/redesign/redesign/format";
-import { SUPPORT_ISSUE_CATEGORIES } from "@/lib/redesign/redesign/network-data";
-import type { PreferencesDTO, RouteDTO } from "@/lib/redesign/redesign/types";
+} from "@/lib/redesign/order-config";
+import { formatDayTime, formatKm, formatMinutes, formatPaise, formatTime } from "@/lib/redesign/format";
+import { SUPPORT_ISSUE_CATEGORIES } from "@/lib/redesign/network-data";
+import type { PreferencesDTO, RouteDTO } from "@/lib/redesign/types";
 
-const DeliveryMap = dynamic(() => import("@/components/rider-v2/rider-v2/delivery-map"), {
+const DeliveryMap = dynamic(() => import("@/components/rider-v2/delivery-map"), {
   ssr: false,
   loading: () => <div className="sv-skeleton h-full w-full rounded-none" />,
 });
