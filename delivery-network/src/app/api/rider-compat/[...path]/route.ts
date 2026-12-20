@@ -16,7 +16,7 @@ import { authenticateRiderToken, requestRiderOtp, verifyRiderOtp } from "@/modul
 import { setAvailability, ingestLocations } from "@/modules/availability";
 import { ensureBaseline, getDispatchConfig, setJsonConfig } from "@/modules/config";
 import { failDelivery, offerView, reportException, riderAction, riderTaskView } from "@/modules/lifecycle";
-import { earningsOverview } from "@/modules/finance";
+import { earningsOverview, riderCashStatus } from "@/modules/finance";
 import { riderSelfView, submitOnboarding, updateBank, updateProfile } from "@/modules/riders";
 import { respondToOffer } from "@/modules/dispatch";
 import { createTicket, riderReply, riderTicketDetail, riderTickets } from "@/modules/ops";
@@ -516,6 +516,12 @@ async function handler(req: NextRequest, ctx: { params: Promise<{ path?: string[
     }
 
     /* ───────────────────────── Earnings ───────────────────────── */
+
+    if (method === "GET" && path === "/rider/cash/status") {
+      const auth = await authOf(req);
+      const cash = await riderCashStatus(auth.riderId);
+      return json({ serverNow: new Date().toISOString(), ...cash });
+    }
 
     if (method === "GET" && path === "/rider/earnings/summary") {
       const auth = await authOf(req);

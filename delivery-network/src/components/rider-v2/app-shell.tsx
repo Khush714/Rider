@@ -12,6 +12,7 @@ const NAV_ITEMS: { href: string; label: string; icon: IconName }[] = [
   { href: "/rider/home", label: "Home", icon: "home" },
   { href: "/rider/deliveries", label: "Deliveries", icon: "deliveries" },
   { href: "/rider/earnings", label: "Earnings", icon: "wallet" },
+  { href: "/rider/cash", label: "Cash", icon: "cash" },
   { href: "/rider/profile", label: "Profile", icon: "user" },
 ];
 

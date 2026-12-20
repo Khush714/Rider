@@ -5,6 +5,7 @@ export const metadata: Metadata = {
   title: "Savour Delivery Network",
   description: "Savour rider app and delivery operations platform",
   manifest: "/manifest.webmanifest",
+  icons: { icon: "/icon.svg", shortcut: "/icon.svg", apple: "/icon.svg" },
   applicationName: "Savour Rider",
   appleWebApp: { capable: true, title: "Savour Rider", statusBarStyle: "default" },
 };

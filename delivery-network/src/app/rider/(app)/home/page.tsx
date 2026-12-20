@@ -476,12 +476,13 @@ function StatTile({
 function QuickActions() {
   const actions: { href: string; label: string; icon: IconName; tone: string }[] = [
     { href: "/rider/earnings", label: "Earnings", icon: "wallet", tone: "bg-brand-tint text-brand" },
+    { href: "/rider/cash", label: "Cash", icon: "cash", tone: "bg-accent-soft text-warn" },
     { href: "/rider/deliveries", label: "History", icon: "receipt", tone: "bg-accent-soft text-warn" },
     { href: "/rider/support", label: "Support", icon: "headset", tone: "bg-info-soft text-info" },
     { href: "/rider/profile", label: "Profile", icon: "user", tone: "bg-canvas-deep text-ink-soft" },
   ];
   return (
-    <div className="grid grid-cols-4 gap-2.5">
+    <div className="grid grid-cols-5 gap-2">
       {actions.map((action) => (
         <Link
           key={action.href}
