@@ -78,9 +78,30 @@ export default function ProfilePage() {
     shouldRetryOnError: false,
   });
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [uploadingKind, setUploadingKind] = useState<string | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
+  const uploadDocumentFile = async (kind: string, file: File) => {
+    if (file.size > 6 * 1024 * 1024) {
+      toast({ tone: "error", title: "File is too large", message: "Choose a file smaller than 6 MB." });
+      return;
+    }
+    const form = new FormData();
+    form.append("kind", kind);
+    form.append("file", file);
+    setUploadingKind(kind);
+    try {
+      await apiRequest("/api/rider-compat/rider/documents/upload", { method: "POST", body: form });
+      toast({ tone: "success", title: "Document uploaded", message: "Your document was uploaded securely." });
+      await mutate();
+    } catch (requestError) {
+      const err = requestError as ApiRequestError;
+      toast({ tone: "error", title: "Couldn't upload document", message: err.message });
+    } finally {
+      setUploadingKind(null);
+    }
+  };
   const updatePreference = async (key: keyof PreferencesDTO, value: boolean | string) => {
     if (!data) return;
     const optimistic: ProfileResponse = {
@@ -212,34 +233,52 @@ export default function ProfilePage() {
           <section>
             <SectionHeading title="Documents & verification" />
             <Card className="divide-y divide-line/70 p-0">
-              {data.documents.length === 0 ? (
-                <p className="p-5 text-[0.85rem] text-ink-soft">
-                  No documents on file yet. Rider care will reach out if anything is needed.
-                </p>
-              ) : (
-                data.documents.map((document) => (
-                  <div key={document.id} className="flex items-start gap-3 p-4">
+              {[
+                { kind: "PROFILE_PHOTO", label: "Profile photo", accept: "image/*" },
+                { kind: "AADHAAR", label: "Aadhaar card", accept: "image/*,application/pdf" },
+                { kind: "PAN", label: "PAN card", accept: "image/*,application/pdf" },
+                { kind: "DRIVING_LICENSE", label: "Driving licence", accept: "image/*,application/pdf" },
+                { kind: "VEHICLE_RC", label: "Vehicle RC", accept: "image/*,application/pdf" },
+                { kind: "BANK_PROOF", label: "Bank proof", accept: "image/*,application/pdf" },
+              ].map((option) => {
+                const document = data.documents.find((item) => item.kind === option.kind);
+                const status = String(document?.status ?? "").toLowerCase();
+                const verified = status === "verified";
+                const rejected = status === "rejected";
+                const statusLabel = verified ? "Verified" : rejected ? "Rejected" : document ? "Pending" : "Not uploaded";
+                return (
+                  <div key={option.kind} className="flex items-center gap-3 p-4">
                     <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-brand-tint text-brand">
                       <Icon name="receipt" className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="text-[0.88rem] font-semibold text-ink">{document.label}</p>
-                      {document.note ? (
-                        <p className="mt-0.5 text-[0.76rem] leading-snug text-ink-soft">{document.note}</p>
-                      ) : null}
+                      <p className="text-[0.88rem] font-semibold text-ink">{option.label}</p>
+                      {document?.note ? <p className="mt-0.5 text-[0.76rem] leading-snug text-ink-soft">{document.note}</p> : null}
+                      <div className="mt-1"><StatusPill tone={verified ? "success" : "warn"}>{statusLabel}</StatusPill></div>
                     </div>
-                    <StatusPill tone={document.status === "verified" ? "success" : "warn"}>
-                      {document.status === "verified" ? "Verified" : "Pending"}
-                    </StatusPill>
+                    <label className={`shrink-0 cursor-pointer rounded-xl border border-line px-3 py-2 text-[0.76rem] font-semibold text-ink ${uploadingKind ? "pointer-events-none opacity-50" : ""}`}>
+                      {uploadingKind === option.kind ? "Uploading…" : document ? "Replace" : "Upload"}
+                      <input
+                        type="file"
+                        className="sr-only"
+                        accept={option.accept}
+                        capture={option.kind === "PROFILE_PHOTO" ? "user" : undefined}
+                        disabled={uploadingKind !== null}
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          event.currentTarget.value = "";
+                          if (file) void uploadDocumentFile(option.kind, file);
+                        }}
+                      />
+                    </label>
                   </div>
-                ))
-              )}
+                );
+              })}
             </Card>
             <p className="mt-2 px-1 text-[0.72rem] leading-snug text-ink-muted">
-              Sensitive identifiers are masked. Savour only stores what is needed to verify you and pay you.
+              Images and PDFs up to 6 MB are accepted. Sensitive identifiers are masked. Savour only stores what is needed to verify you and pay you.
             </p>
           </section>
-
           {/* Preferences */}
           <section>
             <SectionHeading title="Notifications & app preferences" />
