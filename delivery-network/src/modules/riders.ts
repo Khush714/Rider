@@ -99,9 +99,15 @@ export async function uploadDocument(r: Rider, kind: string, buf: Buffer) {
   if (!(DOCUMENT_KINDS as readonly string[]).includes(kind)) throw E.badRequest("Unknown document kind");
   if (!EDITABLE.includes(r.onboardingStatus) && r.onboardingStatus !== "APPROVED" && r.onboardingStatus !== "PENDING_VERIFICATION") throw E.forbidden("Documents cannot be uploaded now");
   if (r.onboardingStatus === "APPROVED" && VEHICLE_DOCUMENTS.includes(kind as DocumentKind)) {
-    const [request] = await db.select({ id: riderVehicleChangeRequests.id, vehicleType: riderVehicleChangeRequests.vehicleType })
-      .from(riderVehicleChangeRequests).where(and(eq(riderVehicleChangeRequests.riderId, r.id), eq(riderVehicleChangeRequests.status, "PENDING"))).limit(1);
-    if (!request || request.vehicleType === "BICYCLE") throw E.forbidden("Vehicle documents can only be updated for a pending motor-vehicle change request");
+    const [existing] = await db.select({ status: riderDocuments.status })
+      .from(riderDocuments)
+      .where(and(eq(riderDocuments.riderId, r.id), eq(riderDocuments.kind, kind), sql`${riderDocuments.status} <> 'SUPERSEDED'`))
+      .orderBy(desc(riderDocuments.createdAt)).limit(1);
+    if (existing && existing.status !== "REJECTED") {
+      const [request] = await db.select({ id: riderVehicleChangeRequests.id, vehicleType: riderVehicleChangeRequests.vehicleType })
+        .from(riderVehicleChangeRequests).where(and(eq(riderVehicleChangeRequests.riderId, r.id), eq(riderVehicleChangeRequests.status, "PENDING"))).limit(1);
+      if (!request || request.vehicleType === "BICYCLE") throw E.forbidden("Vehicle documents can only be updated for a pending motor-vehicle change request");
+    }
   }
   const f = await putPrivateFile(buf, { allowPdf: kind !== "PROFILE_PHOTO" });
   const doc = await db.transaction(async (tx) => {
