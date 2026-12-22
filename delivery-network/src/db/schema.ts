@@ -581,7 +581,7 @@ export const riderTrainingProgress = pgTable(
     riderId: uuid("rider_id").notNull().references(() => riders.id, { onDelete: "cascade" }),
     version: text("version").notNull(),
     lessonId: text("lesson_id").notNull(),
-    completedAt: createdAt(),
+    completedAt: ts("completed_at").defaultNow().notNull(),
   },
   (t) => [
     uniqueIndex("rider_training_progress_unique").on(t.riderId, t.version, t.lessonId),
