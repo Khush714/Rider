@@ -46,6 +46,24 @@ export const adminSessions = pgTable(
   (t) => [index("admin_sessions_admin_idx").on(t.adminId)],
 );
 
+/** Replay protection for signed Marketplace->Rider admin integration calls. */
+export const adminIntegrationNonces = pgTable(
+  "admin_integration_nonces",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    nonce: text("nonce").notNull(),
+    scope: text("scope").notNull(),
+    adminId: uuid("admin_id"),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("admin_integration_nonces_nonce_uidx").on(t.nonce),
+    index("admin_integration_nonces_expires_idx").on(t.expiresAt),
+  ],
+);
+
+
 /* ───────────── Service areas, zones, configuration ───────────── */
 export const serviceAreas = pgTable("delivery_service_areas", {
   id: pk(),

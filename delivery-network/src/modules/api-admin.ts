@@ -30,7 +30,7 @@ const region = z.object({
 });
 const status3 = z.enum(["ACTIVE", "PAUSED", "DISABLED"]);
 
-const routes = [
+export const adminRoutes = [
   route<A>("POST", "auth/login", async (c) => {
     const b = parse(z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) }), c.body);
     const { token, admin } = await adminLogin(b.email, b.password, c.ip);
@@ -249,4 +249,4 @@ const campaignSchema = z.object({
 });
 
 void E; void ApiError; void eq; void deliveryTasks;
-export const adminHandler = makeRouter<A>(routes, authenticateAdmin, "admin");
+export const adminHandler = makeRouter<A>(adminRoutes, authenticateAdmin, "admin");
