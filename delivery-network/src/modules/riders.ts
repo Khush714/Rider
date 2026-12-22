@@ -148,6 +148,27 @@ export async function submitOnboarding(r: Rider, input: { acceptTerms: boolean; 
 }
 
 /* ───────────────────────── Admin side ───────────────────────── */
+export async function listRiderDocuments(o: { status?: string; limit: number; offset: number }) {
+  const where = o.status ? eq(riderDocuments.status, o.status) : undefined;
+  const rows = await db
+    .select({
+      id: riderDocuments.id,
+      riderId: riderDocuments.riderId,
+      riderName: riders.fullName,
+      kind: riderDocuments.kind,
+      status: riderDocuments.status,
+      createdAt: riderDocuments.createdAt,
+      reviewReason: riderDocuments.reviewReason,
+    })
+    .from(riderDocuments)
+    .innerJoin(riders, eq(riderDocuments.riderId, riders.id))
+    .where(where)
+    .orderBy(desc(riderDocuments.createdAt))
+    .limit(o.limit)
+    .offset(o.offset);
+  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(riderDocuments).where(where);
+  return { total: n, items: rows };
+}
 export async function listRiders(o: { q?: string; status?: string; limit: number; offset: number }) {
   const conds = [];
   if (o.status) conds.push(eq(riders.onboardingStatus, o.status));

@@ -7,7 +7,7 @@ import { ADMIN_COOKIE, adminLogin, adminLogout, authenticateAdmin, can, permissi
 import { dispatchConfigSchema } from "@/lib/dispatch-core";
 import { setJsonConfig, getDispatchConfig, getJsonConfig, DEFAULT_EMERGENCY } from "@/modules/config";
 import { audit, DEFAULT_NOTIFICATION_POLICY } from "@/modules/core";
-import { getRiderAdmin, listRiders, readDocumentFile, reviewDocument, reviewRider, type ReviewAction } from "@/modules/riders";
+import { getRiderAdmin, listRiders, listRiderDocuments, readDocumentFile, reviewDocument, reviewRider, type ReviewAction } from "@/modules/riders";
 import { eligibleRidersForTask, manualAssign, redispatch } from "@/modules/dispatch";
 import { adminCancel, adminForceComplete } from "@/modules/lifecycle";
 import { createDelivery } from "@/modules/marketplace";
@@ -52,6 +52,10 @@ export const adminRoutes = [
   route<A>("GET", "system", async () => systemHealth(), { perm: "system.read" }),
 
   /* riders */
+  route<A>("GET", "documents", async (c) => {
+    const p = pageParams(c.query);
+    return listRiderDocuments({ status: c.query.get("status") ?? undefined, limit: p.limit, offset: p.offset });
+  }, { perm: "docs.read" }),
   route<A>("GET", "riders", async (c) => {
     const p = pageParams(c.query);
     return listRiders({ q: c.query.get("q") ?? undefined, status: c.query.get("status") ?? undefined, limit: p.limit, offset: p.offset });
