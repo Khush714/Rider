@@ -22,6 +22,30 @@ import { Icon } from "@/components/rider-v2/icons";
 import { formatDayTime, formatPaise } from "@/lib/redesign/format";
 import type { EarningsDTO } from "@/lib/redesign/types";
 
+function payoutStatusLabel(status: string): string {
+  switch (status.toLowerCase()) {
+    case "requested": return "Awaiting approval";
+    case "approved": return "Approved";
+    case "processing": return "Processing";
+    case "paid": return "Paid";
+    case "rejected": return "Rejected";
+    case "failed": return "Failed";
+    default: return status;
+  }
+}
+
+function payoutStatusTone(status: string): "neutral" | "info" | "success" | "warn" | "danger" {
+  switch (status.toLowerCase()) {
+    case "requested": return "warn";
+    case "approved": return "info";
+    case "processing": return "info";
+    case "paid": return "success";
+    case "rejected": return "danger";
+    case "failed": return "danger";
+    default: return "neutral";
+  }
+}
+
 async function fetcher(url: string): Promise<EarningsDTO> {
   return apiRequest<EarningsDTO>(url);
 }
@@ -123,12 +147,12 @@ export default function EarningsPage() {
             {data.pendingPayout ? (
               <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-white/12 px-3.5 py-3">
                 <div className="min-w-0">
-                  <p className="text-[0.78rem] font-semibold">Payout in progress</p>
+                  <p className="text-[0.78rem] font-semibold">Payout request</p>
                   <p className="tnum truncate text-[0.72rem] text-white/70">
                     {formatPaise(data.pendingPayout.amountPaise)} · {data.pendingPayout.reference}
                   </p>
                 </div>
-                <StatusPill tone="info">Processing</StatusPill>
+                <StatusPill tone={payoutStatusTone(data.pendingPayout.status)}>{payoutStatusLabel(data.pendingPayout.status)}</StatusPill>
               </div>
             ) : (
               <Button
@@ -258,14 +282,14 @@ export default function EarningsPage() {
                       <p className="mt-0.5 truncate text-[0.76rem] text-ink-soft">
                         {payout.status === "paid"
                           ? `Settled ${formatDayTime(payout.paidAt ?? payout.createdAt)}`
-                          : `Requested ${formatDayTime(payout.createdAt)}`}
+                          : `${payoutStatusLabel(payout.status)} · requested ${formatDayTime(payout.createdAt)}`}
                       </p>
                       <p className="tnum mt-0.5 truncate text-[0.7rem] text-ink-muted">
                         {payout.reference} · {payout.note ?? "Bank transfer"}
                       </p>
                     </div>
-                    <StatusPill tone={payout.status === "paid" ? "success" : "info"}>
-                      {payout.status === "paid" ? "Paid" : "Processing"}
+                    <StatusPill tone={payoutStatusTone(payout.status)}>
+                      {payoutStatusLabel(payout.status)}
                     </StatusPill>
                   </li>
                 ))}
