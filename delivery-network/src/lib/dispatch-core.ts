@@ -104,11 +104,22 @@ export type DispatchTaskContext = {
 
 export type Eligibility = { eligible: boolean; reasons: string[]; pickupDistanceM: number };
 
-export function evaluateEligibility(c: Candidate, t: DispatchTaskContext, _cfg: DispatchConfig): Eligibility {
+export function evaluateEligibility(c: Candidate, t: DispatchTaskContext, cfg: DispatchConfig): Eligibility {
   const pickupDistanceM = haversineM({ lat: c.lat, lng: c.lng }, t.pickup);
-  // All dispatch eligibility disqualifiers intentionally removed so every online rider
-  // with a known location can receive offers (no order goes in vain).
-  return { eligible: true, reasons: [], pickupDistanceM };
+  const reasons: string[] = [];
+
+  if (!c.approved) reasons.push("NOT_APPROVED");
+  if (c.availability !== "AVAILABLE") reasons.push("NOT_AVAILABLE");
+  if (c.serviceAreaId !== t.serviceAreaId) reasons.push("WRONG_SERVICE_AREA");
+  if (!c.vehicleType || !cfg.allowedVehicleTypes.includes(c.vehicleType as typeof cfg.allowedVehicleTypes[number])) reasons.push("UNSUPPORTED_VEHICLE");
+  if (c.locationAgeSec > cfg.maxLocationAgeSec) reasons.push("STALE_LOCATION");
+  if (c.accuracyM === null || c.accuracyM > cfg.maxLocationAccuracyM) reasons.push("POOR_LOCATION_ACCURACY");
+  if (c.activeAssignments >= cfg.maxActiveAssignments) reasons.push("ACTIVE_ASSIGNMENT");
+  if (c.hasOpenOffer) reasons.push("OPEN_OFFER");
+  if (c.previouslyDeclinedTask) reasons.push("PREVIOUSLY_DECLINED");
+  if (pickupDistanceM > t.searchRadiusM) reasons.push("OUTSIDE_SEARCH_RADIUS");
+
+  return { eligible: reasons.length === 0, reasons, pickupDistanceM };
 }
 
 export type Ranked = { riderId: string; score: number; pickupDistanceM: number; components: Record<string, number> };

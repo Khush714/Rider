@@ -20,23 +20,17 @@ const cand = (o: Partial<Candidate> = {}): Candidate => ({
 
 describe("dispatch eligibility", () => {
   it("accepts a nearby available approved rider", () => expect(evaluateEligibility(cand(), task, cfg).eligible).toBe(true));
-  it("does not disqualify riders for legacy eligibility rules (all online riders should receive offers)", () => {
+  it("rejects riders who fail dispatch safety and eligibility rules", () => {
     const cases: Partial<Candidate>[] = [
-      { approved: false },
-      { availability: "OFFLINE" },
-      { serviceAreaId: "B" },
-      { vehicleType: "TRUCK" },
-      { locationAgeSec: 999 },
-      { accuracyM: 900 },
-      { activeAssignments: 1 },
-      { hasOpenOffer: true },
-      { previouslyDeclinedTask: true },
-      { lat: 21.9, lng: 73.2 },
+      { approved: false }, { availability: "OFFLINE" }, { serviceAreaId: "B" },
+      { vehicleType: "TRUCK" }, { vehicleType: null }, { locationAgeSec: 999 },
+      { accuracyM: 900 }, { accuracyM: null }, { activeAssignments: 1 },
+      { hasOpenOffer: true }, { previouslyDeclinedTask: true }, { lat: 21.9, lng: 73.2 },
     ];
     for (const o of cases) {
       const e = evaluateEligibility(cand(o), task, cfg);
-      expect(e.eligible).toBe(true);
-      expect(e.reasons).toEqual([]);
+      expect(e.eligible).toBe(false);
+      expect(e.reasons.length).toBeGreaterThan(0);
     }
   });
 });
@@ -52,10 +46,11 @@ describe("dispatch ranking", () => {
     expect(a).toEqual(["a", "b"]);
     expect(b).toEqual(a);
   });
-  it("keeps riders eligible even when previously considered ineligible (no disqualifiers)", () => {
+  it("ranks eligible riders and rejects offline riders", () => {
     const { ranked, rejected } = rankCandidates([cand({ riderId: "ok" }), cand({ riderId: "no", availability: "OFFLINE" })], task, cfg);
-    expect(ranked).toHaveLength(2);
-    expect(rejected).toHaveLength(0);
+    expect(ranked.map((r) => r.riderId)).toEqual(["ok"]);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].riderId).toBe("no");
   });
   it("expands search radius per round up to the cap", () => {
     expect(searchRadiusForRound(cfg, 0)).toBe(3000);

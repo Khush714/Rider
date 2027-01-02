@@ -453,12 +453,17 @@ describe("full delivery journey", () => {
     (globalThis as any).__dropBody = { location: atDrop };
   });
 
-  it("OTP expires server-side", async () => {
+  it("refreshes an expired customer OTP without requiring it for rider completion", async () => {
     await db.execute(sql`UPDATE delivery_tasks SET otp_issued_at = now() - interval '2 days' WHERE id = ${taskId}::uuid`);
-    const r = await rider(A.token, "POST", `deliveries/${taskId}/complete`, { location: { lat: DROP.lat, lng: DROP.lng, accuracy: 12 }, otp: (globalThis as any).__otp });
-    expect(r.error?.code).toBe("OTP_EXPIRED");
-    const t = (await mp("POST", `deliveries/${oid}/otp/refresh`, {})).data;
-    (globalThis as any).__otp = t.deliveryOtp;
+
+    const expired = (await mp("GET", `deliveries/${oid}`)).data;
+    expect(expired.deliveryOtp).toBeTruthy();
+    expect(new Date(expired.otpExpiresAt).getTime()).toBeLessThan(Date.now());
+
+    const refreshed = (await mp("POST", `deliveries/${oid}/otp/refresh`, {})).data;
+    expect(refreshed.deliveryOtp).toBeTruthy();
+    expect(refreshed.deliveryOtp).not.toBe(expired.deliveryOtp);
+    expect(new Date(refreshed.otpExpiresAt).getTime()).toBeGreaterThan(Date.now());
   });
 
   it("completes without customer OTP, writes earnings once, frees the rider, and goes offline as requested", async () => {
@@ -996,7 +1001,7 @@ describe("background worker jobs", () => {
       const first = await mp("POST", "deliveries", req(`ord-${label}-a-${uid()}`, { autoDispatch: false }));
       const second = await mp("POST", "deliveries", req(`ord-${label}-b-${uid()}`, { autoDispatch: false }));
       const ids = [first.data.deliveryTaskId, second.data.deliveryTaskId] as string[];
-      await db.execute(sql`UPDATE delivery_tasks SET status='SEARCHING', next_dispatch_at=now(), search_started_at=now(), ready_confirmed_at=now() WHERE id IN (${ids[0]}::uuid, ${ids[1]}::uuid)`);
+      await db.execute(sql`UPDATE delivery_tasks SET status='SEARCHING', next_dispatch_at=now() - interval '1 second', search_started_at=now(), ready_confirmed_at=now() WHERE id IN (${ids[0]}::uuid, ${ids[1]}::uuid)`);
       return ids;
     };
 
